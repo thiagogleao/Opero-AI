@@ -24,7 +24,7 @@
  * (R3); a one-store page from Todas is an R4 link to the remembered store
  * with `vem=todas`, so it says which store and which days it shows · footer
  * with the clock used.
- * Top bar: PeriodPicker · SplitToggle · Freshness (streams in) · Copilot ·
+ * Top bar: PeriodPicker · SplitToggle · Freshness (streams in) · Atualizar · Copilot ·
  * viewer ("Modo dono · sair" / "Sócio · sair").
  * Responsive: full sidebar ≥1200px, icon rail 768–1199px, drawer below 768px
  * (the phone has its own app at /m).
@@ -38,6 +38,7 @@ import { CopilotLauncher } from '@/components/ai/CopilotLauncher'
 import { Freshness, FreshnessFallback } from './Freshness'
 import { NavLinks, type NavItem } from './NavLinks'
 import { PeriodPicker } from './PeriodPicker'
+import { RefreshButton } from './RefreshButton'
 import { MenuButton, ShellFrame } from './ShellFrame'
 import { SplitToggle } from './SplitToggle'
 import { StorePicker } from './StorePicker'
@@ -135,6 +136,7 @@ export function AppShell({ ctx, children, copilot = true }: { ctx: PageContext; 
           <Suspense fallback={<FreshnessFallback />}>
             <Freshness stores={ctx.selected} now={ctx.now} />
           </Suspense>
+          <RefreshButton storeIds={ctx.selected.filter(st => !st.archived).map(st => st.id)} />
           {copilot && <CopilotLauncher storeId={ctx.scope === 'all' ? null : ctx.store?.id ?? null} from={ctx.range.from} to={ctx.range.to} split={ctx.split} archivedIds={archivedIds} />}
           <ViewerIndicator kind={ctx.viewer.kind} />
         </div>

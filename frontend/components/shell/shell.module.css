@@ -140,6 +140,26 @@
 .split[aria-pressed='true'] .switch { background: var(--pos-m); }
 .split[aria-pressed='true'] .switch::after { transform: translateX(11px); background: #fff; }
 
+/* ── Refresh ── */
+.refresh { position: relative; display: inline-flex; }
+.refreshBtn {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px;
+  border: 1px solid var(--line-2); border-radius: var(--r-ctl); background: var(--card);
+  font-size: 12.5px; color: var(--tx-2); cursor: pointer; white-space: nowrap;
+}
+.refreshBtn:hover:not(:disabled) { border-color: var(--tx-4); color: var(--tx); }
+.refreshBtn:disabled { cursor: progress; color: var(--tx-3); }
+.refreshOk, .refreshWarn {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 30;
+  display: flex; align-items: flex-start; gap: 8px; width: max-content; max-width: 340px;
+  padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel);
+  font-size: 12px; line-height: 1.45; color: var(--tx-2); box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+}
+.refreshOk { border-color: rgba(31, 163, 111, .45); }
+.refreshWarn { border-color: rgba(232, 168, 56, .5); }
+.refreshClose { background: none; border: 0; padding: 1px; color: var(--tx-3); cursor: pointer; flex: none; }
+.refreshClose:hover { color: var(--tx); }
+
 /* ── Viewer ── */
 .viewer { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--tx-2); white-space: nowrap; }
 .viewerTag {
