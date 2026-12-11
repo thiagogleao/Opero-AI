@@ -20,7 +20,7 @@ import type { FinanceLine, FinanceOperation, FinanceState } from '@/lib/finance/
 import { Badge, Button, Chip, ErrorState, Icon, Skeleton } from '@/components/ui'
 import { formatDate, formatMoney, formatPct, formatRelativeTime, formatSignedMoney, plural } from '@/lib/format'
 import {
-  ageBadge, boxSeries, detailSummary, isTypeable, KIND_LABEL, linesNeedingLook, monthOf, seriesChange, transitRows,
+  ageBadge, boxSeries, detailSummary, projectionSeries, isTypeable, KIND_LABEL, linesNeedingLook, monthOf, seriesChange, transitRows,
 } from '../_lib/financeView'
 import { useFinance, type FinanceLoad, type ParsedInvoice } from '../_lib/useFinance'
 import { MiniTiles } from './MiniTiles'
@@ -114,6 +114,7 @@ function FinanceBody({ data, now, fin, onType, onSupplier }: {
   const t = data.totals
   const totalSeries = useMemo(() => boxSeries(data.history, null, data.today), [data.history, data.today])
   const totalChange = seriesChange(totalSeries)
+  const projSeries = useMemo(() => projectionSeries(data.history, data.today), [data.history, data.today])
   const certain = data.entries.filter(e => e.certainty === 'Certo')
   const unread = data.metaUnread
 
@@ -127,7 +128,8 @@ function FinanceBody({ data, now, fin, onType, onSupplier }: {
           { label: 'Projeção', value: formatMoney(t.projection), sub: `+ ${plural(data.entries.length, 'entrada', 'entradas')}`, info: 'O total mais todas as entradas, certas ou não.' },
         ]} />
         <p className={s.note}>{data.metaError ? 'Meta a cobrar: sem leitura agora.' : <>Já descontado: <b>{formatMoney(t.metaMine)}</b> que o Meta ainda vai cobrar (sua parte).</>}</p>
-        <FinanceSpark points={totalSeries} label="Total nos últimos 30 dias"
+        <FinanceSpark points={totalSeries} label="Total e projeção nos últimos 30 dias"
+          second={{ points: projSeries, name: 'Projeção', mainName: 'Total' }}
           idle={totalChange ? <span>30 dias: <b>{formatSignedMoney(totalChange.change)}</b> desde {formatDate(totalChange.from.date, data.today)}</span> : <span>Histórico de 30 dias</span>} />
       </section>
 

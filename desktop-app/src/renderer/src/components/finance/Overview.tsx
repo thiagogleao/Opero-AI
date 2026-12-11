@@ -149,7 +149,7 @@ function HistoryChart({ s, colors }: { s: FinanceState; colors: Record<string, s
   for (const p of shown) for (const o of p.operations ?? []) if (!keys.some(k => k.key === o.key)) keys.push({ key: o.key, name: o.name })
 
   const data = shown.map((p, i) => {
-    const row: Record<string, number | string | null> = { date: p.date, total: p.total, note: p.note }
+    const row: Record<string, number | string | null> = { date: p.date, total: p.total, projection: Number.isFinite(p.projection) ? p.projection : null, note: p.note }
     for (const k of keys) {
       // before the first day with boxes there is only the total: a gap, not a zero
       row[k.key] = firstOps >= 0 && i >= firstOps && p.operations ? (p.operations.find(o => o.key === k.key)?.mine ?? 0) : null
@@ -161,7 +161,7 @@ function HistoryChart({ s, colors }: { s: FinanceState; colors: Record<string, s
   return (
     <div style={{ ...card, marginBottom: 16 }}>
       <SectionTitle right={<Segmented value={range} onChange={setRange} options={[{ id: 'all', label: 'Tudo' }, { id: '90', label: '90 dias' }, { id: '30', label: '30 dias' }]} />}>
-        Evolução — total e cada caixa
+        Evolução — total, projeção e cada caixa
       </SectionTitle>
       {data.length < 2 ? (
         <div style={{ color: '#555', fontSize: 12, padding: '20px 0' }}>Ainda não há dias fechados para desenhar.</div>
@@ -185,11 +185,14 @@ function HistoryChart({ s, colors }: { s: FinanceState; colors: Record<string, s
               <Area key={k.key} type="monotone" dataKey={k.key} name={k.name} stackId="ops"
                 stroke={colors[k.key] ?? '#555'} fill={colors[k.key] ?? '#555'} fillOpacity={0.25} strokeWidth={1} isAnimationActive={false} />
             ))}
+            <Line type="monotone" dataKey="projection" name="Projeção (total + entradas)" stroke="#a78bfa" strokeWidth={1.5} strokeDasharray="5 4" dot={false} connectNulls isAnimationActive={false} />
             <Line type="monotone" dataKey="total" name="Total (seu)" stroke="#fff" strokeWidth={2} dot={data.length < 40 ? { r: 2 } : false} isAnimationActive={false} />
           </ComposedChart>
         </ResponsiveContainer>
       )}
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 8, fontSize: 11, color: '#666' }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><span style={{ width: 14, borderTop: '2px solid #fff' }} />Total</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><span style={{ width: 14, borderTop: '1.5px dashed #a78bfa' }} />Projeção</span>
         {keys.map(k => (
           <span key={k.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             <span style={{ width: 8, height: 8, borderRadius: 2, background: colors[k.key] ?? '#555' }} />{k.name}

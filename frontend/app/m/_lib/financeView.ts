@@ -211,6 +211,18 @@ export function boxSeries(history: Pick<FinanceSnapshot, 'date' | 'total' | 'ope
   return out
 }
 
+/** The projection (total + every entry) of each day's close, same calendar as boxSeries. */
+export function projectionSeries(history: Pick<FinanceSnapshot, 'date' | 'projection'>[], today: string, days = 30): SeriesPoint[] {
+  const byDay = new Map(history.map(h => [h.date, h]))
+  const out: SeriesPoint[] = []
+  for (let i = days - 1; i >= 0; i--) {
+    const date = addDays(today, -i)
+    const v = byDay.get(date)?.projection
+    out.push({ date, value: typeof v === 'number' && Number.isFinite(v) ? v : null })
+  }
+  return out
+}
+
 /** First and last known values of a series, for "desde dd/mm: +$X". */
 export function seriesChange(points: SeriesPoint[]): { from: SeriesPoint; to: SeriesPoint; change: number } | null {
   const known = points.filter(p => p.value !== null)

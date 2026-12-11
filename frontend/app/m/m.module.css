@@ -320,6 +320,12 @@ button.reason { display: block; width: 100%; text-align: left; padding: 0; backg
 .finSparkPlot { position: relative; height: 36px; touch-action: pan-y; cursor: crosshair; }
 .finSparkPlot svg { display: block; overflow: visible; }
 .finSparkLine { fill: none; stroke: var(--neu); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.finSparkProj { fill: none; stroke: var(--neu); stroke-width: 1.5; stroke-dasharray: 4 3; opacity: .65; }
+.finSparkDotProj { background: var(--card); border: 2px solid var(--neu); width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; box-shadow: none; opacity: .8; }
+.finSparkKey { display: flex; gap: 12px; font-size: 11px; color: var(--tx-3); margin-top: 2px; }
+.finSparkKey span { display: inline-flex; align-items: center; gap: 5px; }
+.finSparkKeyMain, .finSparkKeyProj { display: inline-block; width: 14px; height: 0; border-top: 2px solid var(--neu); }
+.finSparkKeyProj { border-top: 1.5px dashed var(--neu); opacity: .65; }
 .finSparkZero { stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 3 3; }
 .finSparkDot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--neu); box-shadow: 0 0 0 2px var(--card); pointer-events: none; }
 .finSparkHair { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--tx-3); pointer-events: none; }

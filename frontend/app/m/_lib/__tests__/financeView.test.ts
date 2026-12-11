@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addDays, ageBadge, boxSeries, detailSummary, fromSaoPauloInput, isTypeable, linesNeedingLook, monthName, parseAmount, seriesChange, shiftMonth, toSaoPauloInput, transitRows } from '../financeView'
+import { addDays, ageBadge, boxSeries, projectionSeries, detailSummary, fromSaoPauloInput, isTypeable, linesNeedingLook, monthName, parseAmount, seriesChange, shiftMonth, toSaoPauloInput, transitRows } from '../financeView'
 
 describe('parseAmount', () => {
   it('reads the Brazilian and the bank way', () => {
@@ -107,6 +107,10 @@ describe('boxSeries', () => {
   })
   it('the total uses every close, old ones too', () => {
     expect(boxSeries(history, null, '2026-12-10', 3).map(p => p.value)).toEqual([100, 90, 130])
+  })
+  it('the projection series reads each close\'s projection, gaps as null', () => {
+    const h = [{ date: '2026-12-08', projection: 150 }, { date: '2026-12-10', projection: 170 }]
+    expect(projectionSeries(h, '2026-12-10', 3).map(p => p.value)).toEqual([150, null, 170])
   })
   it('no change with fewer than two closes', () => {
     expect(seriesChange(boxSeries(history, 'relay', '2026-12-10', 3))).toBeNull()
