@@ -152,6 +152,20 @@ export interface ProfitBridge {
   endSnapshot?: string | null
 }
 
+/** One bank the PC read and sent (amount null when it failed). */
+export interface BankReading { key: string; amount: number | null; error: string | null }
+/** What Atualizar read on this PC and sent to the server. */
+export interface BankPushResult {
+  ok: boolean
+  /** 0 all sent; 2 sent but Revolut failed; 1 nothing sent. */
+  code: number
+  readings: BankReading[]
+  notes: string[]
+  /** Why nothing was sent (script missing, timeout, server refused…). */
+  error: string | null
+  at: string
+}
+
 /** The read-only views of /api/mobile/finance besides the state. */
 export type FinanceViewQuery =
   | { view: 'expenses'; month: string; mine?: boolean }
@@ -189,6 +203,8 @@ contextBridge.exposeInMainWorld('api', {
   setState: (data: Record<string, unknown>): Promise<void> => ipcRenderer.invoke('set-state', data),
   openUrl: (url: string): Promise<void> => ipcRenderer.invoke('open-url', url),
   refreshCache: (): Promise<void> => ipcRenderer.invoke('refresh-cache'),
+  pushBanks: (): Promise<BankPushResult> => ipcRenderer.invoke('push-banks'),
+  pushRelay: (): Promise<BankPushResult> => ipcRenderer.invoke('push-relay'),
 })
 
 declare global {
@@ -212,6 +228,10 @@ declare global {
       setState(data: Record<string, unknown>): Promise<void>
       openUrl(url: string): Promise<void>
       refreshCache(): Promise<void>
+      /** Revolut and Airwallex, read on this PC and sent (a few seconds). */
+      pushBanks(): Promise<BankPushResult>
+      /** Relay, read through Claude's connector and sent (a minute or two). */
+      pushRelay(): Promise<BankPushResult>
     }
   }
 }

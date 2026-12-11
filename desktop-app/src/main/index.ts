@@ -3,6 +3,8 @@ import { join } from 'path'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { getTenants, getStoreStats, getDailyData, getDailyRange, getAlerts, getPortfolio, testConnection, prefetchAll, getFinance, financeAction, getFinanceView, invalidateCache, MissingTokenError } from './db'
 import type { FinanceViewQuery, PortfolioQuery } from '../preload'
+import { pushBanks } from './banks'
+import { pushRelay } from './relay'
 
 /** Today on this machine's clock (Brazil), not UTC: after 21:00 UTC is already tomorrow. */
 function localToday(): string {
@@ -195,6 +197,10 @@ function registerIPC() {
   ipcMain.handle('open-url', (_e, url: string) => shell.openExternal(url))
 
   ipcMain.handle('refresh-cache', () => { invalidateCache() })
+
+  // Atualizar on Finanças: the banks only this PC can read (see banks.ts, relay.ts)
+  ipcMain.handle('push-banks', () => pushBanks())
+  ipcMain.handle('push-relay', () => pushRelay())
 }
 
 // ─── App lifecycle ────────────────────────────────────────────────────────────

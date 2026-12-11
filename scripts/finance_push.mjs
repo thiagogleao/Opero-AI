@@ -11,9 +11,13 @@
 // /api/mobile/finance, with the same owner token the desktop app uses.
 //
 // Usage:
-//   node scripts/finance_push.mjs [--relay <file.json>] [--dry] [--server <url>]
+//   node scripts/finance_push.mjs [--relay <file.json>] [--dry] [--json] [--server <url>]
 //
 //   --dry     print what would be sent (amounts yes, keys/tokens never) and stop
+//   --json    end with one JSON line instead of the "Finanças:" line (the
+//             desktop app's Atualizar runs it this way; amounts and errors, no secrets)
+//   --relay-only  send only the --relay file, without reading Revolut and
+//             Airwallex (the app's Atualizar already sent those a moment before)
 //   --server  API base; default: OPERO_API_URL, then OPERO_SERVER_URL in
 //             bancos.env, then the desktop app's default
 //
@@ -47,14 +51,16 @@ const RELAY_HOLD_ID = /^authori[sz]ation#/i
 // ─── Args and config ──────────────────────────────────────────────────────────
 
 function parseArgs(argv) {
-  const out = { relay: null, dry: false, server: null }
+  const out = { relay: null, dry: false, json: false, relayOnly: false, server: null }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--dry') out.dry = true
+    else if (a === '--json') out.json = true
+    else if (a === '--relay-only') out.relayOnly = true
     else if (a === '--relay') out.relay = argv[++i] ?? null
     else if (a === '--server') out.server = argv[++i] ?? null
     else if (a === '--help' || a === '-h') {
-      console.log('uso: node finance_push.mjs [--relay <arquivo.json>] [--dry] [--server <url>]')
+      console.log('uso: node finance_push.mjs [--relay <arquivo.json>] [--relay-only] [--dry] [--json] [--server <url>]')
       process.exit(0)
     } else throw new Error(`argumento desconhecido: ${a}`)
   }
@@ -229,8 +235,12 @@ export function relayToPush(json, relayKeys, now = new Date()) {
   const txFrom = typeof json.transactionsFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(json.transactionsFrom) && Array.isArray(json.transactions)
     ? json.transactionsFrom : null
   if (txFrom && Date.parse(`${txFrom}T00:00:00Z`) > readAtMs) throw new Error('transactionsFrom do Relay depois do readAt')
-  // an account whose movement list came empty gets no window: the server then checks nothing against it
+  // An account gets the window when it has movements in the file, or when the task marked its
+  // listing as read to the end ("transactionsRead": true): a quiet account (no movement in the
+  // window) has an empty list that is still complete. An empty list without the mark gets no
+  // window: the server then checks nothing against it.
   const withTx = new Set((Array.isArray(json.transactions) ? json.transactions : []).map(t => t?.accountKey))
+  for (const a of json.accounts) if (a && !a.error && a.transactionsRead === true) withTx.add(a.key)
   const readings = []
   for (const a of json.accounts) {
     if (!relayKeys.includes(a?.key)) throw new Error(`conta do Relay desconhecida: ${String(a?.key)}`)
@@ -342,6 +352,7 @@ async function readAirwallexOnPc(bancos, now) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2))
+  if (args.relayOnly && !args.relay) throw new Error('--relay-only sem --relay: nada para enviar')
   const now = new Date()
   const bancos = readEnvFile(BANCOS_ENV)
   const readings = []
@@ -361,8 +372,8 @@ async function main() {
     if (relay.missing.length) notes.push(`Relay sem: ${relay.missing.join(', ')}`)
   } else notes.push('sem arquivo do Relay')
 
-  let revolutOk = false
-  try {
+  let revolutOk = args.relayOnly
+  if (!args.relayOnly) try {
     const rv = await readRevolut(bancos, now)
     readings.push(rv.reading)
     transactions.push(...rv.transactions)
@@ -377,7 +388,7 @@ async function main() {
 
   // Airwallex refuses the server's IP, so the PC reads it when bancos.env has
   // AIRWALLEX_ON_PC=1 (the server then skips the line: config.source = 'pc').
-  if (bancos.AIRWALLEX_ON_PC === '1') {
+  if (!args.relayOnly && bancos.AIRWALLEX_ON_PC === '1') {
     try {
       const aw = await readAirwallexOnPc(bancos, now)
       readings.push(aw.reading)
@@ -415,14 +426,23 @@ async function main() {
   const result = await postPush(base, token, body)
   const accepted = Array.isArray(result?.accepted) ? result.accepted.length : '?'
   const saved = typeof result?.transactions === 'number' ? result.transactions : '?'
-  console.log(`Finanças: ${accepted} leituras aceitas, ${saved} movimentos novos de ${transactions.length} enviados — ${readingText}${notes.length ? ` | ${notes.join(' | ')}` : ''}`)
-  return revolutOk ? 0 : 2
+  const code = revolutOk ? 0 : 2
+  if (args.json) {
+    console.log(JSON.stringify({
+      ok: true, code, accepted, saved, sent: transactions.length,
+      readings: readings.map(r => ({ key: r.key, amount: r.error ? null : r.amount, error: r.error ?? null })),
+      notes,
+    }))
+  } else console.log(`Finanças: ${accepted} leituras aceitas, ${saved} movimentos novos de ${transactions.length} enviados — ${readingText}${notes.length ? ` | ${notes.join(' | ')}` : ''}`)
+  return code
 }
 
 // Run only as a script (tests may import relayToPush).
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().then(code => process.exit(code), err => {
-    console.error(`Finanças: FALHOU — ${err instanceof Error ? err.message : 'erro inesperado'}`)
+    const msg = err instanceof Error ? err.message : 'erro inesperado'
+    if (process.argv.includes('--json')) console.log(JSON.stringify({ ok: false, code: 1, error: msg }))
+    else console.error(`Finanças: FALHOU — ${msg}`)
     process.exit(1)
   })
 }

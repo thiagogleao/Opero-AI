@@ -5,6 +5,7 @@ import Expenses from '../components/finance/Expenses'
 import Bridge from '../components/finance/Bridge'
 import { ago, errText } from '../components/finance/format'
 import { Banner, Button } from '../components/finance/ui'
+import { pcText, refreshBanks, relayText, setBankReload, useBankRefresh } from '../components/finance/BankRefresh'
 
 /**
  * Finanças: how much money is in the owner's name right now, box by box,
@@ -16,6 +17,10 @@ import { Banner, Button } from '../components/finance/ui'
  * profit bridge are asked for only when their tab is opened. The old copy on
  * this PC (state.json, with balances written into the code) is gone: a screen
  * that cannot reach the server says so instead of showing other numbers.
+ *
+ * Atualizar first reads the banks only this PC can reach (Revolut, Airwallex,
+ * and Relay through Claude's connector) and sends them, then asks again (see
+ * BankRefresh.tsx).
  */
 
 type Tab = 'visao' | 'gastos' | 'lucro'
@@ -28,6 +33,14 @@ const TABS: { id: Tab; label: string }[] = [
 /** Kept while the app runs: coming back to the screen shows the last state at once. */
 let lastState: { s: FinanceState; at: number } | null = null
 let lastTab: Tab = 'visao'
+
+/**
+ * Only the newest answer is shown: a bank refresh can overlap a focus reload,
+ * and a reload that started before a save must not undo it. A save bumps the
+ * sequence too. `loadsInFlight` keeps the spinner on while any read runs.
+ */
+let loadSeq = 0
+let loadsInFlight = 0
 
 /** Focus asks again, but not more than this often. */
 const REFOCUS_MS = 30 * 1000
@@ -43,6 +56,11 @@ export default function PersonalFinance() {
   const [, tick] = useState(0)
   const atRef = useRef(at)
   atRef.current = at
+  const banks = useBankRefresh()
+  const pcLine = pcText(banks.pc)
+  const relayLine = relayText(banks.relay)
+  const relayRunning = banks.relay.state === 'running'
+  const pcRunning = banks.pc.state === 'running'
 
   const setTab = (t: Tab) => { lastTab = t; setTabState(t) }
 
@@ -53,17 +71,36 @@ export default function PersonalFinance() {
   }
 
   const load = useCallback(async (fresh = false) => {
+    const seq = ++loadSeq
+    loadsInFlight++
     setLoading(true)
     try {
-      apply(await window.api.getFinance(fresh))
+      const next = await window.api.getFinance(fresh)
+      if (seq !== loadSeq) return
+      apply(next)
       setError(null)
     } catch (err) {
       // the last numbers stay on screen, marked as not refreshed
-      setError(errText(err))
+      if (seq === loadSeq) setError(errText(err))
     } finally {
-      setLoading(false)
+      loadsInFlight--
+      if (loadsInFlight === 0) setLoading(false)
     }
   }, [])
+
+  // the Relay read's clock ticks while it runs
+  useEffect(() => {
+    if (!relayRunning) return
+    const t = setInterval(() => tick(n => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [relayRunning])
+
+  useEffect(() => {
+    setBankReload(() => load(true))
+    return () => setBankReload(null)
+  }, [load])
+
+  const refresh = useCallback(() => refreshBanks(), [])
 
   useEffect(() => {
     load()
@@ -83,7 +120,10 @@ export default function PersonalFinance() {
     try {
       const answer = await window.api.financeAction(body)
       const { result: _result, ...state } = answer
-      if (Array.isArray(state.operations)) apply(state as FinanceState)
+      if (Array.isArray(state.operations)) {
+        loadSeq++ // a read already on its way has the state before this save
+        apply(state as FinanceState)
+      }
       setError(null)
       setSaved(true)
       setTimeout(() => setSaved(false), 2000)
@@ -136,16 +176,23 @@ export default function PersonalFinance() {
               }}>{t.label}</button>
             ))}
           </div>
-          <button onClick={() => load(true)} disabled={loading} title="Busca de novo, lendo o Meta na hora" style={{
+          <button onClick={refresh} disabled={loading || pcRunning} title="Lê Revolut, Airwallex e Relay neste PC, envia ao servidor e busca de novo, lendo o Meta na hora" style={{
             display: 'flex', alignItems: 'center', gap: 6, padding: '5px 11px', borderRadius: 8, fontSize: 12, fontWeight: 600,
             border: `1px solid ${error ? '#ef4444' : '#1e1e2a'}`, background: '#0e0e16', color: error ? '#ef4444' : '#555',
-            cursor: loading ? 'default' : 'pointer', opacity: loading ? 0.6 : 1,
+            cursor: loading || pcRunning ? 'default' : 'pointer', opacity: loading || pcRunning ? 0.6 : 1,
           }}>
-            <span style={{ fontSize: 13, lineHeight: 1, animation: loading ? 'spin 0.7s linear infinite' : undefined }}>⟳</span>
-            {loading ? 'Atualizando...' : 'Atualizar'}
+            <span style={{ fontSize: 13, lineHeight: 1, animation: loading || pcRunning ? 'spin 0.7s linear infinite' : undefined }}>⟳</span>
+            {pcRunning ? 'Lendo os bancos...' : loading ? 'Atualizando...' : 'Atualizar'}
           </button>
         </div>
       </div>
+
+      {(pcLine || relayLine) && (
+        <div style={{ marginTop: -10, marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 2, fontSize: 11 }}>
+          {pcLine && <span style={{ color: pcLine.bad ? '#eab308' : '#666' }}>{pcLine.text}</span>}
+          {relayLine && <span style={{ color: relayLine.bad ? '#eab308' : '#666' }}>{relayLine.text}</span>}
+        </div>
+      )}
 
       {error && <Banner color="#ef4444">{error.startsWith('Não salvou') ? error : `Não atualizou: ${error}. Números de ${ago(at ? new Date(at).toISOString() : null)}.`}</Banner>}
 
