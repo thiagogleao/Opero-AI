@@ -88,10 +88,12 @@ export function detailSummary(line: Pick<FinanceLine, 'kind' | 'detail'>): strin
       const amount = num(anchor?.amount)
       const at = typeof anchor?.at === 'string' ? anchor.at : null
       if (amount === null || !at) return null
-      const added = arr(d.added), paid = arr(d.paid)
+      const added = arr(d.added), paid = arr(d.paid), charged = arr(d.charged)
       const bits = [`digitado ${formatMoney(amount)} em ${formatDdMm(at.slice(0, 10))}`]
       if (added.length) bits.push(`+${formatMoney(sumOf(added, 'amount'))} em ${plural(added.length, 'payout', 'payouts')}`)
       if (paid.length) bits.push(`${formatMoney(-sumOf(paid, 'amount'))} ao fornecedor`)
+      // Meta charges the Balance card; the meta line dropped by the same amount
+      if (charged.length) bits.push(`${formatMoney(-sumOf(charged, 'amountUsd'))} cobrado pelo Meta`)
       // server warnings: stale payouts reading, supplier payment straddling the typed balance
       const note = typeof d.note === 'string' ? d.note.trim() : ''
       if (note) bits.push(note)

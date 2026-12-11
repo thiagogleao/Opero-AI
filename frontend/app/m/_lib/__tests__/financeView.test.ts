@@ -71,6 +71,12 @@ describe('detailSummary', () => {
       paid: [{ at: '2026-12-04T00:00:00Z', amount: 400 }],
     } })).toBe('digitado $5.000 em 01/12 · +$1.000 em 2 payouts · −⁠$400 ao fornecedor')
   })
+  it('balance estimate: what Meta charged the Balance card', () => {
+    expect(detailSummary({ kind: 'balance_estimate', detail: {
+      anchor: { amount: 1463.06, at: '2026-12-11T13:32:00Z' }, added: [], paid: [],
+      charged: [{ id: 't1', at: '2026-12-12T03:00:00Z', amountUsd: 2000.5 }],
+    } })).toBe('digitado $1.463 em 11/12 · −⁠$2.001 cobrado pelo Meta')
+  })
   it('supplier statement', () => {
     expect(detailSummary({ kind: 'supplier', detail: { at: '2026-12-09T10:00:00Z', newOrders: 412, previousDue: 2500 } }))
       .toBe('cobrança de 09/12 · pedidos novos $412 · anterior $2.500')

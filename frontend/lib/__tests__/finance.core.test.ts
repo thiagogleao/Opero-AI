@@ -92,6 +92,14 @@ describe('estimateBalance (MOKOO Shopify Balance)', () => {
     expect(r.paid).toEqual([{ at: '2026-12-12T01:00:00.000Z', amount: 1000 }])
     expect(r.value).toBe(4040.37)
   })
+  it('subtracts what Meta billed the Balance card after the typed value, not before', () => {
+    const r = estimateBalance(anchor, payouts.filter(p => p.id !== 'p3'), [], { metaCharged: [
+      { id: 'm0', at: '2026-12-11T02:49:46.000Z', amountUsd: 2001.44 }, // before the anchor: already in it
+      { id: 'm1', at: '2026-12-12T09:00:00.000Z', amountUsd: 2000.5 },
+    ] })
+    expect(r.charged.map(c => c.id)).toEqual(['m1'])
+    expect(r.value).toBe(1565.59)
+  })
   it('is the typed value itself right after typing', () => {
     expect(estimateBalance(anchor, payouts.filter(p => p.id !== 'p3'), []).value).toBe(3566.09)
   })

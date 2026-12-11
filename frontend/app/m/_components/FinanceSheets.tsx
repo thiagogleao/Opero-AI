@@ -24,7 +24,7 @@ const VALUE_HELP: Partial<Record<FinanceLine['kind'], string>> = {
   manual: 'O valor de hoje. Fica até você digitar outro.',
   pushed: 'Normalmente vem do PC. Digite só se o envio parou; a próxima leitura do PC substitui.',
   airwallex: 'Normalmente é lido sozinho. Digite só se a leitura falhou; a próxima leitura substitui.',
-  balance_estimate: 'O saldo do Shopify Balance agora, como aparece no app. Os payouts pagos e o que for pago ao fornecedor depois disso entram sozinhos.',
+  balance_estimate: 'O saldo do Shopify Balance agora, como aparece no app. Os payouts pagos, o que for pago ao fornecedor e o que o Meta cobrar depois disso entram sozinhos.',
 }
 
 export function ValueSheet({ line, opName, now, onSave, onClose }: {

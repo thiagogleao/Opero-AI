@@ -1,6 +1,6 @@
 import { query } from '../db'
 import { minutesIntoDay, todayInTz } from '../engine/dates'
-import { metaOwed, type MetaOwed } from './meta'
+import { metaChargesSince, metaOwed, type MetaOwed } from './meta'
 import { supplierPaymentsSince, latestDueByTenant, type SupplierDue } from './supplier'
 import { inTransit, type InTransit } from './transactions'
 import { PAYOUTS_KEPT } from './readers/shopifyPayments'
@@ -18,7 +18,9 @@ import { paidNotLanded, type Deposit } from './landing'
  *   airwallex, wise   read here by the readers (readers/)
  *   shopify_payments  a store's Shopify money: balance + reserve + payouts in flight
  *   balance_estimate  MOKOO's Shopify Balance: last typed value + PAID payouts
- *                     since − what was paid to the supplier since
+ *                     since − what was paid to the supplier since − what Meta
+ *                     billed the store's ad accounts since (the card is the
+ *                     Balance's; the meta line drops by the same amount)
  *   supplier          the store's debt with the supplier (latest statement), −
  *   meta              what Meta has yet to bill the store's ad accounts, −
  *   in_transit        transfers between his own accounts still on the way
@@ -122,6 +124,8 @@ export interface FinanceState {
   metaUnread: MetaOwed['unread']
   metaUnassigned: { store: string; owedUsd: number }[]
   metaError: string | null
+  /** Meta charges taken off the MOKOO Balance could not all be read (the close retries). */
+  metaChargesError: string | null
   today: string
   generatedAt: string
 }
@@ -195,7 +199,8 @@ export interface SupplierPayment { at: string; from?: string; amount: number }
 /**
  * MOKOO's Shopify Balance between two typed values: the anchor, plus every
  * PAID payout that was not in the bank yet when it was typed, minus what was
- * paid to the supplier after it. Pure, for tests.
+ * paid to the supplier after it, minus what Meta billed after it (`metaCharged`:
+ * the store's ad accounts charge the Balance card). Pure, for tests.
  *
  * A supplier payment is only known to sit somewhere between two statements.
  * When that window opened before the anchor (`from` < anchor), the owner may
@@ -211,10 +216,10 @@ export function estimateBalance(
   anchor: { amount: number; at: string; includedPayoutIds: string[]; cutoffDate: string },
   payouts: { id: string; status: string; date: string; amount: number }[],
   supplierPaid: SupplierPayment[],
-  opts: { payoutsKept?: number } = {},
+  opts: { payoutsKept?: number; metaCharged?: MetaChargeUsd[] } = {},
 ): {
   value: number; added: { id: string; date: string; amount: number }[]
-  paid: SupplierPayment[]; straddling: SupplierPayment[]; truncated: boolean
+  paid: SupplierPayment[]; straddling: SupplierPayment[]; charged: MetaChargeUsd[]; truncated: boolean
 } {
   const included = new Set(anchor.includedPayoutIds)
   const added = payouts
@@ -227,9 +232,14 @@ export function estimateBalance(
   const straddling = after.filter(opensBefore)
   const kept = opts.payoutsKept ?? PAYOUTS_KEPT
   const truncated = payouts.length >= kept && payouts.every(p => p.date > anchor.cutoffDate)
-  const value = round2(anchor.amount + added.reduce((s, p) => s + p.amount, 0) - paid.reduce((s, p) => s + p.amount, 0))
-  return { value, added, paid, straddling, truncated }
+  const charged = (opts.metaCharged ?? []).filter(c => c.amountUsd > 0 && Date.parse(c.at) > anchorMs)
+  const value = round2(anchor.amount + added.reduce((s, p) => s + p.amount, 0) - paid.reduce((s, p) => s + p.amount, 0)
+    - charged.reduce((s, c) => s + c.amountUsd, 0))
+  return { value, added, paid, straddling, charged, truncated }
 }
+
+/** A Meta charge on the Balance card, in USD. */
+export interface MetaChargeUsd { id: string; at: string; amountUsd: number }
 
 const usd = (n: number) => `${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
@@ -294,7 +304,7 @@ export interface BalanceAnchorDetail {
   warning?: string
 }
 
-async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ raw: RawOperation[]; meta: MetaOwed | null; metaError: string | null; metaUnassigned: { store: string; owedUsd: number }[] }> {
+async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ raw: RawOperation[]; meta: MetaOwed | null; metaError: string | null; metaChargesError: string | null; metaUnassigned: { store: string; owedUsd: number }[] }> {
   const { ops, lines } = await loadStructure()
   const readings = await latestReadings(lines.filter(l => (STORED_KINDS as string[]).includes(l.kind) || l.kind === 'balance_estimate').map(l => l.id))
 
@@ -330,6 +340,7 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
         AND (status IS NULL OR lower(status) NOT IN ('canceled', 'cancelled', 'returned', 'failed', 'declined', 'reverted'))`,
     [bankKeys])).map(r => ({ accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), text: r.text })) : []
 
+  let metaChargesError: string | null = null
   const raw: RawOperation[] = []
   for (const op of ops) {
     const out: RawLine[] = []
@@ -365,20 +376,36 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
         }
         const ad = (anchor.detail ?? {}) as Partial<BalanceAnchorDetail>
         const paid: SupplierPayment[] = l.tenant_id ? await supplierPaymentsSince(l.tenant_id, anchor.at) : []
+        // What Meta billed the store's ad accounts since: it left the Balance. Each
+        // charge only up to when that account's owed amount was read, so it sits in
+        // exactly one of the two lines (meta line before it, Balance after it).
+        const until: Record<string, string> = {}
+        for (const a of meta?.accounts ?? []) if (a.tenantId === l.tenant_id && a.readAt) until[a.accountId] = a.readAt
+        const billed = l.tenant_id
+          ? await metaChargesSince(l.tenant_id, anchor.at, { fresh: opts.freshMeta, until }).catch(err => {
+            console.error('[finance] cobranças do Meta não lidas:', err instanceof Error ? err.message : err)
+            return null
+          })
+          : { charges: [], pending: [], unread: [] }
         const est = estimateBalance(
           { amount: anchor.amount, at: anchor.at, includedPayoutIds: ad.includedPayoutIds ?? [], cutoffDate: ad.cutoffDate ?? anchor.at.slice(0, 10) },
-          payments?.payouts ?? [], paid)
+          payments?.payouts ?? [], paid,
+          { metaCharged: (billed?.charges ?? []).map(c => ({ id: c.id, at: c.at, amountUsd: c.amountUsd })) })
         const notes: string[] = []
         if (typeof ad.warning === 'string' && ad.warning) notes.push(ad.warning)
         for (const p of est.straddling) notes.push(`pagamento de ${usd(p.amount)} ao fornecedor entre extratos pode já estar no Balance digitado`)
+        const chargesError = !billed ? 'cobranças do Meta sem leitura agora: o que ele cobrou depois do saldo digitado não foi descontado'
+          : billed.unread.length ? `cobranças do Meta: ${billed.unread.length} conta(s) sem leitura agora (${billed.unread.map(u => u.reason).join('; ')})` : null
+        if (chargesError) metaChargesError = chargesError
+        if (billed?.pending.length) notes.push(`${usd(billed.pending.reduce((s, c) => s + c.amountUsd, 0))} cobrado pelo Meta agora há pouco: é descontado daqui quando o valor a cobrar do Meta for relido`)
         const truncated = !!payments && est.truncated
         out.push({
           ...base, value: truncated ? null : est.value, at: anchor.at, source: 'estimate',
           error: !payments ? 'payouts da loja ainda não lidos'
-            : truncated ? 'payouts antigos fora da janela: digite o saldo do Balance de novo' : null,
+            : truncated ? 'payouts antigos fora da janela: digite o saldo do Balance de novo' : chargesError,
           detail: {
             anchor: { amount: anchor.amount, at: anchor.at, paymentsReadAt: ad.paymentsReadAt ?? null },
-            added: est.added, paid: est.paid, straddling: est.straddling,
+            added: est.added, paid: est.paid, straddling: est.straddling, charged: est.charged,
             ...(notes.length ? { note: notes.join(' · ') } : {}),
           },
         })
@@ -400,7 +427,7 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
   const assigned = new Set(lines.filter(l => l.kind === 'meta' && l.tenant_id).map(l => l.tenant_id))
   const unassigned = new Map<string, number>()
   for (const a of meta?.accounts ?? []) if (a.owedUsd > 0 && !assigned.has(a.tenantId)) unassigned.set(a.store, round2((unassigned.get(a.store) ?? 0) + a.owedUsd))
-  return { raw, meta, metaError, metaUnassigned: [...unassigned].map(([store, owedUsd]) => ({ store, owedUsd })) }
+  return { raw, meta, metaError, metaChargesError, metaUnassigned: [...unassigned].map(([store, owedUsd]) => ({ store, owedUsd })) }
 }
 
 /**
@@ -454,11 +481,11 @@ export async function loadHistory(): Promise<FinanceSnapshot[]> {
 }
 
 export async function loadFinance(opts: { freshMeta?: boolean } = {}, now: Date = new Date()): Promise<FinanceState> {
-  const [{ raw, meta, metaError, metaUnassigned }, entries, history] = await Promise.all([loadRawOperations(opts), loadEntries(), loadHistory()])
+  const [{ raw, meta, metaError, metaChargesError, metaUnassigned }, entries, history] = await Promise.all([loadRawOperations(opts), loadEntries(), loadHistory()])
   const operations = computeOperations(raw, now)
   return {
     operations, entries, history, totals: computeTotals(operations, entries),
-    metaUnread: meta?.unread ?? [], metaUnassigned, metaError,
+    metaUnread: meta?.unread ?? [], metaUnassigned, metaError, metaChargesError,
     today: financeToday(now), generatedAt: now.toISOString(),
   }
 }
@@ -714,14 +741,16 @@ export async function applyFinanceAction(body: unknown, now: Date = new Date()):
 
 /**
  * Write the day's point. `incomplete`: Meta was not fully read (meta_owed is
- * then stored NULL). With `provisional`, an 'auto' write of an incomplete
- * state is stored as 'live' instead, so the close is retried.
+ * then stored NULL), or the Meta charges taken off the Balance were not. With
+ * `provisional`, an 'auto' write of an incomplete state is stored as 'live'
+ * instead, so the close is retried.
  */
 export async function writeSnapshot(
   day: string, source: 'live' | 'auto', opts: { freshMeta?: boolean; provisional?: boolean } = {},
 ): Promise<{ totals: FinanceTotals; incomplete: boolean; source: 'live' | 'auto' }> {
   const state = await loadFinance({ freshMeta: opts.freshMeta })
-  const incomplete = !!state.metaError || state.metaUnread.length > 0
+  const metaIncomplete = !!state.metaError || state.metaUnread.length > 0
+  const incomplete = metaIncomplete || !!state.metaChargesError
   const written: 'live' | 'auto' = source === 'auto' && incomplete && opts.provisional ? 'live' : source
   const operations: SnapshotOperation[] = state.operations.map(o => ({ key: o.key, name: o.name, share: o.share, gross: o.gross, mine: o.mine }))
   const detail = {
@@ -730,6 +759,7 @@ export async function writeSnapshot(
     }))),
     entries: state.entries.length,
     metaError: state.metaError,
+    metaChargesError: state.metaChargesError,
     metaUnread: state.metaUnread.length,
     metaUnassigned: state.metaUnassigned,
   }
@@ -742,7 +772,7 @@ export async function writeSnapshot(
        -- once the day is closed it stays 'auto'; a later edit still refreshes the numbers
        source = CASE WHEN finance_snapshots.source = 'auto' THEN 'auto' ELSE EXCLUDED.source END,
        closed_at = now()`,
-    [day, state.totals.total, state.totals.guaranteed, state.totals.projection, incomplete ? null : state.totals.metaMine,
+    [day, state.totals.total, state.totals.guaranteed, state.totals.projection, metaIncomplete ? null : state.totals.metaMine,
       JSON.stringify(operations), JSON.stringify(detail), written],
   )
   return { totals: state.totals, incomplete, source: written }

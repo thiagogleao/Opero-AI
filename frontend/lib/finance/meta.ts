@@ -79,24 +79,23 @@ async function adAccountSources(): Promise<AdAccountSource[]> {
 
 type GraphAccount = { name?: string; currency?: string; balance?: string; account_status?: number }
 
-async function readBalance(src: AdAccountSource): Promise<{ ok: true; body: GraphAccount } | { ok: false; reason: string }> {
-  const url = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/${src.accountId}`)
-  url.searchParams.set('fields', 'name,currency,balance,account_status')
+/** One signed Graph GET with the source's token. Errors keep only the code (messages can echo the token). */
+async function graphGet<T>(src: AdAccountSource, path: string, params: Record<string, string>): Promise<{ ok: true; body: T } | { ok: false; reason: string }> {
+  const url = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/${path}`)
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
   const secret = signingSecret(src.appId, src.appSecret, process.env.FACEBOOK_APP_ID, process.env.FACEBOOK_APP_SECRET)
   if (secret) url.searchParams.set('appsecret_proof', crypto.createHmac('sha256', secret).update(src.token).digest('hex'))
   try {
     const res = await fetch(url, { headers: { Authorization: `Bearer ${src.token}` }, signal: AbortSignal.timeout(20_000), cache: 'no-store' })
-    const body = await res.json().catch(() => ({})) as GraphAccount & { error?: { code?: number; message?: string } }
-    if (!res.ok || body.error) {
-      const code = body.error?.code ?? res.status
-      // Messages can echo the token; keep only the code.
-      return { ok: false, reason: `Meta recusou (código ${code})` }
-    }
+    const body = await res.json().catch(() => ({})) as T & { error?: { code?: number; message?: string } }
+    if (!res.ok || body.error) return { ok: false, reason: `Meta recusou (código ${body.error?.code ?? res.status})` }
     return { ok: true, body }
   } catch {
     return { ok: false, reason: 'sem resposta do Meta' }
   }
 }
+
+const readBalance = (src: AdAccountSource) => graphGet<GraphAccount>(src, src.accountId, { fields: 'name,currency,balance,account_status' })
 
 const META_TTL_MS = 10 * 60_000
 const g = globalThis as unknown as { __operoMetaOwed?: { at: number; value: MetaOwed } | null }
@@ -159,4 +158,154 @@ export async function metaOwed(opts: { fresh?: boolean } = {}): Promise<MetaOwed
   // every account failed: keep the last cached read (it expires on its own clock)
   if (readNow > 0 || !prev) g.__operoMetaOwed = { at: Date.now(), value }
   return value
+}
+
+// ─── Meta: what it has already billed ─────────────────────────────────────────
+
+export interface MetaCharge {
+  /** Meta's transaction id (one per charge, used to dedupe). */
+  id: string
+  accountId: string
+  /** When Meta billed it (ISO). */
+  at: string
+  currency: string
+  /** In the account's currency. */
+  amount: number
+}
+
+type GraphActivity = { event_type?: string; event_time?: string; extra_data?: string }
+
+/**
+ * Charges in a page of an ad account's `activities`: the events
+ * `ad_account_billing_charge`, whose extra_data is a JSON string like
+ * {"currency":"USD","new_value":200144,"transaction_id":"…","type":"payment_amount"}
+ * (new_value in the currency's minor unit). Anything else, or a shape it does
+ * not know, is skipped. Pure, for tests.
+ */
+export function parseBillingCharges(accountId: string, data: GraphActivity[]): MetaCharge[] {
+  const out: MetaCharge[] = []
+  for (const e of data) {
+    if (e.event_type !== 'ad_account_billing_charge' || !e.event_time || typeof e.extra_data !== 'string') continue
+    let x: { currency?: unknown; new_value?: unknown; transaction_id?: unknown; type?: unknown }
+    try { x = JSON.parse(e.extra_data) } catch { continue }
+    if (x.type !== undefined && x.type !== 'payment_amount') continue
+    const at = Date.parse(e.event_time)
+    const currency = typeof x.currency === 'string' && x.currency ? x.currency.toUpperCase() : null
+    const raw = typeof x.new_value === 'number' || typeof x.new_value === 'string' ? Number(x.new_value) : NaN
+    if (Number.isNaN(at) || !currency || !Number.isFinite(raw) || raw <= 0) continue
+    out.push({
+      id: typeof x.transaction_id === 'string' && x.transaction_id ? x.transaction_id : `${accountId}@${e.event_time}`,
+      accountId, at: new Date(at).toISOString(), currency, amount: round2(metaMinorToMajor(raw, currency)),
+    })
+  }
+  return out
+}
+
+const ACTIVITY_PAGES = 20
+type UsdCharge = MetaCharge & { amountUsd: number }
+type ChargeCache = Map<string, { at: number; since: string; charges: UsdCharge[] }>
+const gc = globalThis as unknown as { __operoMetaCharges?: ChargeCache; __operoMetaChargesFail?: Map<string, { at: number; reason: string }> }
+
+/**
+ * What Meta billed, after `since`, to the ad accounts that belong to a store
+ * (the same accounts metaOwed tags with that store), in USD, read from the
+ * accounts' activity log (category BUDGET, where the billing charges sit).
+ *
+ * `until` (account → ISO, when that account's owed amount was read) keeps
+ * this in step with the meta line: a charge after it is left out (`pending`),
+ * since the owed amount being shown still contains that spend, and a cached
+ * list taken before it is re-read, so a charge the owed amount has already
+ * dropped is not missing here. Each charge then sits in exactly one of the two
+ * lines.
+ *
+ * Cached 10 minutes per account; a failed read is not retried for 10 minutes
+ * either (unless `fresh`). An account that cannot be read keeps its last good
+ * list and is named in `unread`.
+ */
+export async function metaChargesSince(tenantId: string, since: string, opts: { fresh?: boolean; until?: Record<string, string> } = {}): Promise<{
+  charges: UsdCharge[]
+  pending: UsdCharge[]
+  unread: { accountId: string; reason: string }[]
+}> {
+  const cache: ChargeCache = (gc.__operoMetaCharges ??= new Map())
+  const fails = (gc.__operoMetaChargesFail ??= new Map())
+  const sources = await adAccountSources()
+  const byAccount = new Map<string, AdAccountSource[]>()
+  for (const s of sources) byAccount.set(s.accountId, [...(byAccount.get(s.accountId) ?? []), s])
+  // an account belongs to the store of its first source (metaOwed's rule)
+  const mine = [...byAccount.entries()].filter(([, srcs]) => srcs[0].tenantId === tenantId)
+
+  const sinceMs = Date.parse(since)
+  const charges: UsdCharge[] = []
+  const pending: UsdCharge[] = []
+  const unread: { accountId: string; reason: string }[] = []
+  await Promise.all(mine.map(async ([accountId, srcs]) => {
+    const untilMs = opts.until?.[accountId] ? Date.parse(opts.until[accountId]) : NaN
+    const take = (list: UsdCharge[]) => {
+      for (const c of list) {
+        const t = Date.parse(c.at)
+        if (t <= sinceMs) continue
+        if (Number.isFinite(untilMs) && t > untilMs) pending.push(c); else charges.push(c)
+      }
+    }
+    const hit = cache.get(accountId)
+    const covers = !!hit && Date.parse(hit.since) <= sinceMs
+    const minAt = Math.max(Date.now() - META_TTL_MS, Number.isFinite(untilMs) ? untilMs : 0)
+    if (!opts.fresh && covers && hit!.at >= minAt) { take(hit!.charges); return }
+    const failed = fails.get(accountId)
+    let last = 'sem token'
+    if (!opts.fresh && failed && Date.now() - failed.at < META_TTL_MS) {
+      last = failed.reason
+    } else {
+      const got = await readCharges(accountId, srcs, sinceMs)
+      if (got.ok) {
+        fails.delete(accountId)
+        cache.set(accountId, { at: Date.now(), since, charges: got.charges })
+        take(got.charges)
+        return
+      }
+      last = got.reason
+      fails.set(accountId, { at: Date.now(), reason: last })
+    }
+    // keep the last good list when it covers the window
+    if (covers) { take(hit!.charges); last = `${last}; mantido o lido antes` }
+    unread.push({ accountId, reason: last })
+  }))
+  const byTime = (a: UsdCharge, b: UsdCharge) => a.at.localeCompare(b.at)
+  return { charges: charges.sort(byTime), pending: pending.sort(byTime), unread }
+}
+
+/** Every charge of one account after sinceMs, trying each token in turn. */
+async function readCharges(accountId: string, srcs: AdAccountSource[], sinceMs: number): Promise<{ ok: true; charges: UsdCharge[] } | { ok: false; reason: string }> {
+  let last = 'sem token'
+  for (const src of srcs) {
+    const found: MetaCharge[] = []
+    let params: Record<string, string> = { fields: 'event_type,event_time,extra_data', category: 'BUDGET', since: String(Math.floor(sinceMs / 1000)), limit: '100' }
+    let failed: string | null = null
+    for (let page = 0; page < ACTIVITY_PAGES; page++) {
+      const r = await graphGet<{ data?: GraphActivity[]; paging?: { next?: string } }>(src, `${accountId}/activities`, params)
+      if (!r.ok) { failed = r.reason; break }
+      const data = r.body.data ?? []
+      found.push(...parseBillingCharges(accountId, data))
+      const next = r.body.paging?.next
+      // newest first: stop at the end, or once the page reaches back past since
+      const oldest = data.length ? Date.parse(data[data.length - 1].event_time ?? '') : NaN
+      if (!next || !data.length || (Number.isFinite(oldest) && oldest <= sinceMs)) break
+      if (page === ACTIVITY_PAGES - 1) { failed = 'histórico longo demais'; break }
+      // keep the cursor params of the next page; the token and proof are added by graphGet
+      params = Object.fromEntries([...new URL(next).searchParams].filter(([k]) => k !== 'access_token' && k !== 'appsecret_proof'))
+    }
+    if (failed) { last = failed; continue }
+    const list: UsdCharge[] = []
+    const seen = new Set<string>()
+    for (const c of found) {
+      if (seen.has(c.id)) continue
+      seen.add(c.id)
+      const rate = await usdRate(c.currency, todayInTz('America/Sao_Paulo', new Date(c.at)), { fetchMissing: true })
+      if (rate === null) return { ok: false, reason: `sem câmbio para ${c.currency}` }
+      list.push({ ...c, amountUsd: round2(c.amount * rate) })
+    }
+    return { ok: true, charges: list.sort((a, b) => a.at.localeCompare(b.at)) }
+  }
+  return { ok: false, reason: last }
 }

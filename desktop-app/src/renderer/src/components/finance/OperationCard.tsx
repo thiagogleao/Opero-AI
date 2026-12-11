@@ -138,7 +138,7 @@ function LineRow({ line, partial, act, busy }: { line: FinanceLine; partial: boo
             </div>
             <div style={{ fontSize: 11, color: '#666', marginTop: 6 }}>
               {line.kind === 'balance_estimate'
-                ? 'O saldo real do Balance; vira o novo ponto de partida. Os payouts e os pagamentos ao fornecedor passam a contar a partir de agora.'
+                ? 'O saldo real do Balance; vira o novo ponto de partida. Os payouts, os pagamentos ao fornecedor e as cobranças do Meta passam a contar a partir de agora.'
                 : line.kind === 'manual'
                   ? 'Valor em dólar, antes do sinal.'
                   : 'Valor digitado no lugar da leitura automática, até a próxima leitura chegar.'}
@@ -209,6 +209,7 @@ function LineDetail({ line, act, busy }: { line: FinanceLine; act: Act; busy: bo
     const anchor = isRecord(d.anchor) ? d.anchor : null
     const added = (Array.isArray(d.added) ? d.added : []).filter(isRecord)
     const paid = (Array.isArray(d.paid) ? d.paid : []).filter(isRecord)
+    const charged = (Array.isArray(d.charged) ? d.charged : []).filter(isRecord)
     if (!anchor) return null
     return (
       <div style={small}>
@@ -228,6 +229,12 @@ function LineDetail({ line, act, busy }: { line: FinanceLine; act: Act; busy: bo
               <tr key={`p${i}`}>
                 <td style={mini}>− pago ao fornecedor em {dayTime(str(p.at))}</td>
                 <td style={{ ...miniNum, color: '#ef4444' }}>-{money(num(p.amount) ?? 0)}</td>
+              </tr>
+            ))}
+            {charged.map((c, i) => (
+              <tr key={`m${str(c.id) || i}`}>
+                <td style={mini}>− cobrado pelo Meta em {dayTime(str(c.at))}</td>
+                <td style={{ ...miniNum, color: '#ef4444' }}>-{money(num(c.amountUsd) ?? 0)}</td>
               </tr>
             ))}
             <tr style={{ borderTop: '1px solid #222' }}>
