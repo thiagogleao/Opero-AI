@@ -25,3 +25,13 @@ desktop-app/*.tsbuildinfo
 wear_curve.env
 *.env.local
 nova_loja*.env
+# catch-all: qualquer arquivo de credencial de loja (.gitignore nao aceita
+# comentario na mesma linha do padrao)
+*.env
+
+# Financas: notas pessoais com saldos, contas e IP de casa. Nunca commitar.
+financas-mapa.md
+opero-finance-plano.md
+acessos-passo-a-passo.md
+revolut_public.pem
+scripts/finance_push_task.md

@@ -2,6 +2,7 @@ import { getAlertConfig, hourInTz, runAlertChecks, runScaleChecks, sendDailySumm
 import { journeyStores, syncJourneys, refreshPendingJourneys } from './journey'
 import { runBulkBackfill, storesNeedingBackfill } from './journeyBulk'
 import { adjustmentStores, syncAdjustments } from './adjustments'
+import { closeDayIfDue, hasOperations } from './finance'
 import { minutesIntoDay, todayInTz } from './engine/dates'
 import { activeLanes, launch, syncAllowed } from './sync/jobs'
 import {
@@ -223,6 +224,23 @@ async function alertCycle(): Promise<void> {
   if (cfg.dailySummary.enabled && hourInTz() >= cfg.dailySummary.hour) await sendDailySummary()
 }
 
+/** Banks, Shopify payouts and card movements the server can read itself. */
+async function financeReadCycle(): Promise<void> {
+  if (!(await hasOperations())) return // not set up yet
+  const { runFinanceReaders, ingestServerTransactions } = await import('./finance/readers')
+  const reads = await runFinanceReaders()
+  const failed = reads.filter(r => !r.ok)
+  if (failed.length) console.warn(`[finance] leituras com erro: ${failed.map(f => `${f.line} (${f.error})`).join(', ')}`)
+  const tx = await ingestServerTransactions()
+  const txFailed = tx.filter(t => !t.ok)
+  if (txFailed.length) console.warn(`[finance] movimentos com erro: ${txFailed.map(t => `${t.source} (${t.error})`).join(', ')}`)
+}
+
+async function financeCycle(): Promise<void> {
+  const r = await closeDayIfDue()
+  if (r.closed) console.log(`[finance] dia ${r.day} fechado: total $${r.totals?.total.toFixed(2)}`)
+}
+
 /** Start the scheduler. Safe to call more than once. */
 export function startAutoSync(): void {
   if (state.started) return
@@ -243,6 +261,12 @@ export function startAutoSync(): void {
   } else {
     console.log('[alerts] desligado via ALERTS_ENABLED=false')
   }
+  // Finanças closes its day at 23:50 Brasília; checking every 5 min is cheap
+  // (one indexed read) and survives a redeploy around that time.
+  every('finance', 5, 90_000, financeCycle)
+  // Readers every 30 min: fresh enough for the screen, and the 23:50 close
+  // always has a reading from the last half hour.
+  every('finance-read', 30, 200_000, financeReadCycle)
   if (process.env.JOURNEY_SYNC_ENABLED !== 'false') {
     every('journey', JOURNEY_EVERY_MIN, 330_000, journeyCycle)
   } else {

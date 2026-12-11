@@ -14,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, EmptyState, ErrorState, Skeleton } from '@/components/ui'
+import { Button, EmptyState, ErrorState, Icon, Skeleton } from '@/components/ui'
 import { buildVerdict, verdictInputFromPortfolio } from '@/lib/views/verdict'
 import type { MobileStoreOption } from '@/lib/views/mobile'
 import type { DetailSection } from '@/lib/views/mobileDetail'
@@ -45,6 +45,7 @@ import { PhoneNumberBand } from './_components/NumberBand'
 import { PeriodDetails } from './_components/PeriodDetails'
 import { DetailTabs } from './_components/Details'
 import { AlertsSheet, PeriodSheet, SettingsSheet } from './_components/Sheets'
+import { FinanceView } from './_components/Finance'
 import s from './m.module.css'
 
 type SheetName = 'period' | 'settings' | 'alerts' | null
@@ -86,6 +87,38 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
   const soundOn = useSyncExternalStore(subscribeSoundPref, getSoundPref, () => false)
   const [sheet, setSheet] = useState<SheetName>(null)
   const [force, setForce] = useState(0)
+  // Finanças: its own screen in the same root (the stores' hooks keep running
+  // underneath). The address carries #financas, so the phone's back gesture
+  // closes it and a bookmark opens it; the viewStore mirrors only path and
+  // query, so the hash never touches the saved view.
+  const [finance, setFinance] = useState(false)
+  const financePushed = useRef(false)
+  useEffect(() => {
+    const sync = () => { const on = window.location.hash === '#financas'; if (!on) financePushed.current = false; setFinance(on) }
+    sync()
+    window.addEventListener('popstate', sync)
+    window.addEventListener('hashchange', sync)
+    return () => { window.removeEventListener('popstate', sync); window.removeEventListener('hashchange', sync) }
+  }, [])
+  const openFinance = useCallback(() => {
+    if (window.location.hash !== '#financas') {
+      window.history.pushState(null, '', `${window.location.pathname}${window.location.search}#financas`)
+      financePushed.current = true
+    }
+    setFinance(true)
+    window.scrollTo({ top: 0 })
+  }, [])
+  const closeFinance = useCallback(() => {
+    // Back over our own entry; opened straight on #financas, there is no
+    // entry of ours to go back to (it would leave the app), so drop the hash.
+    // Not gated on the hash: the viewStore's replaceState mirrors path and query
+    // only, so a write while this screen is open drops #financas but leaves our
+    // entry in the history; going back still removes it.
+    if (financePushed.current) { window.history.back(); return }
+    if (window.location.hash) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+    financePushed.current = false
+    setFinance(false)
+  }, [])
   // The one-action strip (R4 announcements, open notes, facts changes) is
   // lib/period/phone's PhoneState.transient: one owner, set by the actions and
   // the facts rows of R16, replaced by the next action.
@@ -344,6 +377,14 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
     )
   }
 
+  if (finance) {
+    return (
+      <div className={s.root}>
+        <FinanceView onClose={closeFinance} />
+      </div>
+    )
+  }
+
   return (
     <div className={s.root}>
       <Header
@@ -357,6 +398,7 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
         onSettings={() => setSheet('settings')}
         settingsAlert={pushAlert}
       />
+      <button type="button" className={s.finEntry} onClick={openFinance}>Finanças <Icon name="chevRight" size={14} /></button>
       <StoreChips stores={stores} archived={archived} shown={shownV?.loja ?? null} saved={phone?.saved.loja ?? null}
         pendingKey={loadingThis && !fresh ? shownV?.loja ?? null : null} onPick={pickChip} />
       <PeriodBar
@@ -461,6 +503,7 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
         {fresh && home.fetchedAt && (
           <span>Números de {fetchedClock} · {archivedSel ? 'loja arquivada: sem sincronização, não atualizam sozinhos' : 'atualizam sozinhos a cada 45 s com o app aberto'}{pinnedName ? ` · fixado em ${pinnedName}` : ''}.</span>
         )}
+        <button type="button" className={s.linkBtn} onClick={openFinance}>Finanças</button>
         <button type="button" className={s.linkBtn} onClick={() => setSheet('settings')}>Ajustes deste aparelho</button>
       </footer>
 

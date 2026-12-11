@@ -280,3 +280,86 @@ button.reason { display: block; width: 100%; text-align: left; padding: 0; backg
 .cbDetails { border-top: 1px solid var(--line); }
 .cbDetails > summary { cursor: pointer; padding: 11px 16px; font-size: 13px; font-weight: 600; color: var(--tx-2); }
 .cbDetails > summary:focus-visible { outline: none; box-shadow: inset var(--focus); }
+
+/* ── Finanças (_components/Finance*.tsx) ────────────────────────────────── */
+/* The way in, under the header of the stores screen. */
+.finEntry {
+  display: flex; align-items: center; gap: 8px; margin: 0 14px 6px; height: 36px; padding: 0 12px;
+  border-radius: var(--r-pill); border: 1px solid var(--line-2); background: var(--card); color: var(--tx-2);
+  font-size: 13.5px; font-weight: 500; width: fit-content;
+}
+.finEntry:focus-visible, .finBack:focus-visible, .finOpHead:focus-visible, .finExpBtn:focus-visible, .finSeg button:focus-visible { outline: none; box-shadow: var(--focus); }
+.finBack { display: inline-flex; align-items: center; gap: 4px; height: 38px; padding: 0 10px 0 4px; border-radius: var(--r-pill); color: var(--tx-2); font-size: 14px; }
+.finBackIcon { transform: rotate(180deg); }
+.finCard { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: 12px 14px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.finTotalLabel { font-size: 12px; color: var(--tx-3); }
+.finTotal { font: 500 32px/1.1 var(--mono); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.finMono { font: 500 14px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.finNeg { color: var(--neg); }
+.finWarnText { display: block; font-size: 12px; line-height: 1.4; color: var(--warn); margin-top: 3px; }
+.finWide { width: 100%; justify-content: center; }
+
+/* A box: name and tags, "sua parte", chevron; the lines open under it. */
+.finOpHead { display: grid; grid-template-columns: minmax(0, 1fr) auto 18px; gap: 10px; align-items: start; width: 100%; text-align: left; color: inherit; border-radius: 8px; }
+.finOpName { display: block; font-size: 15px; font-weight: 600; line-height: 1.3; min-width: 0; }
+.finOpName small { display: block; font-weight: 400; }
+.finChev { color: var(--tx-3); margin-top: 2px; }
+.finLines { list-style: none; border-top: 1px solid var(--line); margin: 0 -14px; }
+.finLine { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 14px; border-top: 1px solid var(--line); }
+.finLines > .finLine:first-child { border-top: 0; }
+.finLines > li.note { padding: 10px 14px; border-top: 1px solid var(--line); }
+.finLineMain { min-width: 0; }
+.finLineName { display: block; font-size: 13.5px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
+.finKind { font-size: 11.5px; color: var(--tx-3); align-self: center; }
+.finTransit { list-style: none; margin-top: 4px; display: grid; gap: 2px; font-size: 12px; color: var(--tx-2); }
+.finTransit li { display: flex; justify-content: space-between; gap: 8px; }
+.finTransit li > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Sparkline: steel blue (a balance, not profit), gaps where no close. */
+.finSpark { min-width: 0; }
+.finSparkPlot { position: relative; height: 36px; touch-action: pan-y; cursor: crosshair; }
+.finSparkPlot svg { display: block; overflow: visible; }
+.finSparkLine { fill: none; stroke: var(--neu); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.finSparkZero { stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 3 3; }
+.finSparkDot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--neu); box-shadow: 0 0 0 2px var(--card); pointer-events: none; }
+.finSparkHair { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--tx-3); pointer-events: none; }
+.finSparkCap { min-height: 16px; font-size: 11.5px; color: var(--tx-3); margin-top: 2px; }
+.finSparkCap b { font: 500 11.5px var(--mono); color: var(--tx-2); }
+.finSparkEmpty { font-size: 11.5px; color: var(--tx-3); }
+
+/* Sheets: typing a value, pasting the supplier's message. */
+.finInput { width: 132px; }
+.finSheetActions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.finTextarea {
+  width: 100%; min-height: 160px; padding: 10px 12px; border-radius: 12px; resize: vertical;
+  background: var(--bg); border: 1px solid var(--line-2); color: var(--tx); font: 400 13px/1.45 var(--mono);
+}
+.finTextarea:focus-visible { outline: none; box-shadow: var(--focus); }
+.finPick { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 11px 14px; border-top: 1px solid var(--line); }
+.list > li:first-child > .finPick { border-top: 0; }
+.finPick input { width: 18px; height: 18px; margin-top: 1px; accent-color: var(--pos-m); }
+.finPickText { min-width: 0; font-size: 13.5px; }
+.finPickText b { font-weight: 600; }
+.finPickText small { display: block; font-size: 11.5px; color: var(--tx-3); margin-top: 2px; }
+.finUnmatched { margin-top: 10px; font-size: 12px; color: var(--tx-3); }
+.finUnmatched > summary { cursor: pointer; padding: 4px 0; color: var(--tx-2); }
+.finUnmatched ul { list-style: none; display: grid; gap: 4px; margin-top: 4px; font: 400 11.5px/1.4 var(--mono); overflow-wrap: anywhere; }
+
+/* The month's spending. */
+.finExpHead { display: grid; grid-template-columns: 38px minmax(0, 1fr) 38px; gap: 8px; align-items: center; }
+.finExpTitle { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12.5px; color: var(--tx-3); text-align: center; }
+.finExpTitle b { font-size: 20px; color: var(--tx); }
+.finSeg { display: flex; gap: 3px; padding: 3px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+.finSeg button { flex: 1 1 0; height: 30px; border-radius: 7px; font-size: 12.5px; color: var(--tx-2); }
+.finSeg button[aria-pressed='true'] { background: var(--hover); color: var(--tx); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line-2); }
+.finExpRow { border-top: 1px solid var(--line); }
+.list > .finExpRow:first-child { border-top: 0; }
+.finExpBtn { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; width: 100%; padding: 9px 0; text-align: left; color: inherit; border-radius: 6px; }
+.finExpName { min-width: 0; font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; }
+.finExpName small { display: block; font-size: 11.5px; font-weight: 400; color: var(--tx-3); }
+.finExpBar { grid-column: 1 / -1; display: block; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.finExpBar i { display: block; height: 100%; border-radius: 2px; background: var(--neu); }
+.finExpItems { list-style: none; display: grid; gap: 3px; padding: 0 0 10px 10px; font-size: 12.5px; color: var(--tx-2); }
+.finExpItems li { display: flex; justify-content: space-between; gap: 10px; }
+.finExpItems li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.finExpItems small { color: var(--tx-3); }

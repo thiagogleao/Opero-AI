@@ -483,6 +483,123 @@ const BASE = `
   CREATE INDEX IF NOT EXISTS idx_fb_ads_tenant              ON fb_ads(tenant_id);
   CREATE INDEX IF NOT EXISTS idx_sync_runs_tenant           ON sync_runs(tenant_id);
   CREATE INDEX IF NOT EXISTS idx_profit_settings_tenant     ON profit_settings(tenant_id);
+
+  -- Owner's personal finance (Finanças), see lib/finance/core.ts.
+  -- An operation is a place the money sits (EPOCH, Relay, MOKOO, Airwallex…)
+  -- with the owner's share of it; its lines say where each dollar comes from
+  -- (a bank balance, Shopify payouts to land, a supplier debt, Meta owed).
+  -- share is a double so 1/3 multiplies exactly.
+  CREATE TABLE IF NOT EXISTS finance_operations (
+    id          SERIAL PRIMARY KEY,
+    key         TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    share       DOUBLE PRECISION NOT NULL DEFAULT 1,
+    position    INT NOT NULL DEFAULT 0,
+    note        TEXT NOT NULL DEFAULT '',
+    archived_at TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  -- kind: manual | pushed | airwallex | wise | shopify_payments |
+  --       balance_estimate | supplier | meta | in_transit
+  CREATE TABLE IF NOT EXISTS finance_lines (
+    id           SERIAL PRIMARY KEY,
+    operation_id INT NOT NULL REFERENCES finance_operations(id),
+    key          TEXT NOT NULL UNIQUE,
+    name         TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    sign         SMALLINT NOT NULL DEFAULT 1,
+    tenant_id    TEXT REFERENCES tenants(id),
+    config       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    position     INT NOT NULL DEFAULT 0,
+    archived_at  TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  -- One row per reading. A failed read keeps amount NULL and says why in
+  -- error, so the screen can show "last good value, read N hours ago".
+  CREATE TABLE IF NOT EXISTS finance_readings (
+    id      BIGSERIAL PRIMARY KEY,
+    line_id INT NOT NULL REFERENCES finance_lines(id),
+    amount  NUMERIC(14,2),
+    source  TEXT NOT NULL,
+    read_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    detail  JSONB,
+    error   TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_finance_readings_line ON finance_readings(line_id, read_at DESC);
+  CREATE TABLE IF NOT EXISTS finance_entries (
+    id          SERIAL PRIMARY KEY,
+    description TEXT NOT NULL,
+    amount      NUMERIC(14,2) NOT NULL,
+    due_date    DATE,
+    certainty   TEXT NOT NULL DEFAULT 'Certo',
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  -- operations: [{key, name, share, gross, mine}] per day, so each box has
+  -- its own history; detail keeps every line's value.
+  CREATE TABLE IF NOT EXISTS finance_snapshots (
+    day        DATE PRIMARY KEY,
+    total      NUMERIC(14,2) NOT NULL,
+    guaranteed NUMERIC(14,2),
+    projection NUMERIC(14,2) NOT NULL,
+    meta_owed  NUMERIC(14,2),
+    operations JSONB,
+    detail     JSONB,
+    source     TEXT NOT NULL,
+    note       TEXT NOT NULL DEFAULT '',
+    closed_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  -- Supplier statements (Roy's daily "Current total amount due"), pasted or typed.
+  CREATE TABLE IF NOT EXISTS finance_supplier_invoices (
+    id           SERIAL PRIMARY KEY,
+    tenant_id    TEXT REFERENCES tenants(id),
+    label        TEXT NOT NULL,
+    invoice_at   TIMESTAMPTZ NOT NULL,
+    new_orders   NUMERIC(14,2),
+    previous_due NUMERIC(14,2),
+    total_due    NUMERIC(14,2) NOT NULL,
+    raw          TEXT NOT NULL DEFAULT '',
+    source       TEXT NOT NULL DEFAULT 'paste',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS idx_finance_supplier_tenant ON finance_supplier_invoices(tenant_id, invoice_at DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_finance_supplier_dedupe ON finance_supplier_invoices(label, invoice_at, total_due);
+  -- Bank and card movements (Wise, Airwallex read here; Relay and Revolut
+  -- pushed from the owner's PC). amount is signed: money out is negative.
+  -- kind: expense | income | internal | withdrawal | reimbursement |
+  --       third_party_ads | supplier | ads | payout | fx
+  CREATE TABLE IF NOT EXISTS finance_transactions (
+    id            BIGSERIAL PRIMARY KEY,
+    source        TEXT NOT NULL,
+    ext_id        TEXT NOT NULL,
+    account_key   TEXT NOT NULL,
+    occurred_at   TIMESTAMPTZ NOT NULL,
+    amount        NUMERIC(14,2) NOT NULL,
+    currency      TEXT NOT NULL,
+    amount_usd    NUMERIC(14,2),
+    counterparty  TEXT NOT NULL DEFAULT '',
+    description   TEXT NOT NULL DEFAULT '',
+    mcc           TEXT,
+    raw_category  TEXT,
+    status        TEXT,
+    category      TEXT,
+    kind          TEXT,
+    operation_key TEXT,
+    manual        BOOLEAN NOT NULL DEFAULT false,
+    raw           JSONB,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (source, ext_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_finance_tx_time ON finance_transactions(occurred_at DESC);
+  -- "Higgsfield is AI", remembered once the owner classifies a name.
+  CREATE TABLE IF NOT EXISTS finance_category_rules (
+    id            SERIAL PRIMARY KEY,
+    match         TEXT NOT NULL UNIQUE,
+    category      TEXT NOT NULL,
+    kind          TEXT NOT NULL DEFAULT 'expense',
+    operation_key TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
 `
 
 // ─── v2: sync rebuild ─────────────────────────────────────────────────────────
