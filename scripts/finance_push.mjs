@@ -217,6 +217,60 @@ async function readRevolut(bancos, now) {
 
 // ─── Relay (file written by the task) ─────────────────────────────────────────
 
+/**
+ * The Relay card that paid a movement (an opaque id, not a credential), or null.
+ * The task copies it by hand: anything not shaped like a Relay cardId is
+ * dropped, and an id the card table does not know shows up as "a conferir".
+ */
+export function validCardId(v) {
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{15,30}$/.test(v.trim()) ? v.trim() : null
+}
+
+// The server replaces a row's raw whole on every push, and the same Relay rows
+// are pushed again (10-day task window, the app's 3-day Atualizar). One
+// transcription without the card would wipe a card already captured and send
+// the row back to "a conferir", so the cards pushed are remembered here, on
+// the PC (gitignored: ext_id → cardId, opaque ids, no amounts or names).
+const CARD_MEMORY_FILE = 'D:/adanalyzer/relay_card_ids.json'
+const CARD_MEMORY_MAX = 5000
+
+/**
+ * Fill a Relay row's missing cardId from the cards remembered for its ext_id,
+ * and remember the cards this push carries. Pure: returns new transactions,
+ * the new memory, how many were carried and how many card rows still have none.
+ */
+export function carryCardIds(transactions, memory = {}) {
+  const next = { ...memory }
+  let carried = 0, missing = 0
+  const out = transactions.map(t => {
+    if (t?.source !== 'relay' || !t.raw) return t
+    if (t.raw.cardId) { delete next[t.extId]; next[t.extId] = t.raw.cardId; return t }
+    const known = validCardId(memory[t.extId])
+    if (known) { carried++; return { ...t, raw: { ...t.raw, cardId: known } } }
+    if (String(t.raw.type ?? '').toLowerCase() === 'card') missing++
+    return t
+  })
+  // newest last; keep the most recent entries only
+  const keys = Object.keys(next)
+  for (const k of keys.slice(0, Math.max(0, keys.length - CARD_MEMORY_MAX))) delete next[k]
+  return { transactions: out, memory: next, carried, missing }
+}
+
+function readCardMemory() {
+  try {
+    const j = JSON.parse(fs.readFileSync(CARD_MEMORY_FILE, 'utf8'))
+    return j && typeof j === 'object' && !Array.isArray(j) ? j : {}
+  } catch { return {} }
+}
+
+function writeCardMemory(memory) {
+  try {
+    const tmp = CARD_MEMORY_FILE + '.tmp'
+    fs.writeFileSync(tmp, JSON.stringify(memory))
+    fs.renameSync(tmp, CARD_MEMORY_FILE)
+  } catch { console.error('[finance_push] não consegui gravar a memória de cartões do Relay') }
+}
+
 /** Validate the task's JSON and turn it into readings + TxInput. Throws in Portuguese. */
 export function relayToPush(json, relayKeys, now = new Date()) {
   if (!Array.isArray(relayKeys) || !relayKeys.length) throw new Error('RELAY_KEYS ausente em bancos.env (contas do Relay, separadas por vírgula)')
@@ -275,7 +329,7 @@ export function relayToPush(json, relayKeys, now = new Date()) {
       mcc: null,
       rawCategory: t.counterpartyCategory ?? null,
       status: t.status ?? null,
-      raw: { type: t.type ?? null, direction: t.direction },
+      raw: { type: t.type ?? null, direction: t.direction, cardId: validCardId(t.cardId) },
     })
   }
   return { readings, transactions, missing }
@@ -358,6 +412,7 @@ async function main() {
   const readings = []
   const transactions = []
   const notes = []
+  let cardMemory = null
 
   if (args.relay) {
     const relayKeys = String(bancos.RELAY_KEYS ?? '').split(',').map(k => k.trim()).filter(Boolean)
@@ -367,9 +422,12 @@ async function main() {
       throw new Error(`não consegui ler o JSON do Relay em ${args.relay}`)
     }
     const relay = relayToPush(json, relayKeys, now)
+    const cards = carryCardIds(relay.transactions, readCardMemory())
+    cardMemory = cards.memory
     readings.push(...relay.readings)
-    transactions.push(...relay.transactions)
+    transactions.push(...cards.transactions)
     if (relay.missing.length) notes.push(`Relay sem: ${relay.missing.join(', ')}`)
+    if (cards.missing) notes.push(`Relay: ${cards.missing} movimento(s) de cartão sem cardId (ficam "a conferir")`)
   } else notes.push('sem arquivo do Relay')
 
   let revolutOk = args.relayOnly
@@ -424,6 +482,7 @@ async function main() {
   if (!token) throw new Error('token do dono não encontrado (OPERO_TOKEN, state.json do app ou MOBILE_ACCESS_TOKEN em bancos.env)')
   if (!readings.length) throw new Error('nada para enviar')
   const result = await postPush(base, token, body)
+  if (cardMemory) writeCardMemory(cardMemory)
   const accepted = Array.isArray(result?.accepted) ? result.accepted.length : '?'
   const saved = typeof result?.transactions === 'number' ? result.transactions : '?'
   const code = revolutOk ? 0 : 2

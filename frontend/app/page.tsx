@@ -36,6 +36,7 @@ import { CampaignsBlock } from '@/components/dashboard/CampaignsBlock'
 import { TopCountries, TopProducts } from '@/components/dashboard/TopLists'
 import { RefundsBlock } from '@/components/dashboard/RefundsBlock'
 import { SharedAccountNote } from '@/components/dashboard/SharedAccountNote'
+import { AccountCashStrip, AccountCashStripSkeleton, accountCashStreams } from '@/components/dashboard/AccountCashStrip'
 import { QuietStoreNote } from '@/components/dashboard/QuietStoreNote'
 import { emptyWindowOf, frozenTailOf } from '@/components/dashboard/emptyWindow'
 import s from '@/components/dashboard/dashboard.module.css'
@@ -224,6 +225,15 @@ export default async function ResumoPage({ searchParams }: { searchParams: Promi
             </PeriodDetails>
           }
         />
+
+        {/* Resultado da conta: lucro − reembolsos/chargebacks − the account's bank charges (owner-only). */}
+        {(await accountCashStreams(ctx)) && (
+          <Suspense fallback={<AccountCashStripSkeleton />}>
+            <BlockBoundary key={`conta:${store.id}:${ctx.range.from}:${ctx.range.to}:${ctx.split}`} title="Resultado da conta">
+              <AccountCashStrip ctx={ctx} />
+            </BlockBoundary>
+          </Suspense>
+        )}
 
         <Suspense fallback={<SkeletonBlock height={240} lines={1} />}>
           <ProfitChartBlock ctx={ctx} summary={summary} empty={empty} amount={v.amount} />

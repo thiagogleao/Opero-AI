@@ -21,7 +21,7 @@ export type IconName =
   | 'bell' | 'x' | 'search' | 'calendar' | 'sparkle' | 'refresh' | 'external' | 'logout' | 'menu'
   | 'lock' | 'user' | 'split' | 'arrowRight' | 'dot'
   // navigation
-  | 'sum' | 'all' | 'camp' | 'box' | 'globe' | 'attr' | 'coin' | 'set' | 'day' | 'store'
+  | 'sum' | 'all' | 'camp' | 'box' | 'globe' | 'attr' | 'coin' | 'set' | 'day' | 'store' | 'card'
 
 const S = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 
@@ -64,6 +64,7 @@ const PATHS: Record<IconName, { vb: number; body: ReactElement }> = {
   set: { vb: 16, body: <><circle cx="8" cy="8" r="2.2" {...S} /><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M3.8 12.2l1.1-1.1M11.1 4.9l1.1-1.1" {...S} /></> },
   day: { vb: 16, body: <><rect x="2.5" y="3.5" width="11" height="10" rx="2.5" {...S} /><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3" {...S} /></> },
   store: { vb: 16, body: <path d="M3 6.3 4 3h8l1 3.3M3 6.3h10M3 6.3c0 1 .8 1.7 1.7 1.7s1.7-.7 1.7-1.7c0 1 .7 1.7 1.6 1.7s1.6-.7 1.6-1.7c0 1 .8 1.7 1.7 1.7S13 7.3 13 6.3M4 8v5h8V8" {...S} strokeWidth={1.3} /> },
+  card: { vb: 16, body: <><rect x="2" y="3.5" width="12" height="9" rx="2" {...S} /><path d="M2 6.5h12M4.5 10h2.5" {...S} /></> },
 }
 
 export interface IconProps {

@@ -600,6 +600,46 @@ const BASE = `
     operation_key TEXT,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
   );
+  -- Opero accounts (a login = tenants.user_id) and the bank charges that come
+  -- off each account's result ("cobranças da conta"). Names, bank keys, cards
+  -- and rules are seeded outside the repo; lib/finance/accountCharges.ts reads them.
+  CREATE TABLE IF NOT EXISTS opero_accounts (
+    user_id  TEXT PRIMARY KEY,
+    name     TEXT NOT NULL,
+    position INT  NOT NULL DEFAULT 0
+  );
+  -- Which bank account's spending belongs to which Opero account.
+  CREATE TABLE IF NOT EXISTS account_bank_keys (
+    account_key TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL REFERENCES opero_accounts(user_id)
+  );
+  -- Bank cards (Relay cardId, an opaque id, not a credential): display and the
+  -- "unknown card" guard.
+  CREATE TABLE IF NOT EXISTS finance_cards (
+    card_id     TEXT PRIMARY KEY,
+    account_key TEXT NOT NULL,
+    last4       TEXT NOT NULL,
+    nickname    TEXT NOT NULL DEFAULT ''
+  );
+  -- The owner's exceptions: most specific rule wins, exclude wins a tie.
+  -- match is a lowercase substring of counterparty || ' ' || description;
+  -- amount_usd is compared to |amount_usd|; occurred_on is the FINANCE_TZ day.
+  CREATE TABLE IF NOT EXISTS account_charge_rules (
+    id          SERIAL PRIMARY KEY,
+    key         TEXT NOT NULL UNIQUE,
+    action      TEXT NOT NULL CHECK (action IN ('include','exclude')),
+    user_id     TEXT REFERENCES opero_accounts(user_id),
+    ext_id      TEXT,
+    account_key TEXT,
+    card_id     TEXT,
+    match       TEXT,
+    amount_usd  NUMERIC(14,2),
+    occurred_on DATE,
+    category    TEXT,
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (ext_id IS NOT NULL OR account_key IS NOT NULL OR card_id IS NOT NULL OR match IS NOT NULL)
+  );
 `
 
 // ─── v2: sync rebuild ─────────────────────────────────────────────────────────

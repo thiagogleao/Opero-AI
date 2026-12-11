@@ -35,6 +35,7 @@ import Link from 'next/link'
 import { desktopHref, pageScope, resolutionKey, type ScopeRef } from '@/lib/period'
 import { clockLabel, type PageContext } from '@/lib/views/page'
 import { CopilotLauncher } from '@/components/ai/CopilotLauncher'
+import { accountCashShown } from '@/components/dashboard/AccountCashStrip'
 import { Freshness, FreshnessFallback } from './Freshness'
 import { NavLinks, type NavItem } from './NavLinks'
 import { PeriodPicker } from './PeriodPicker'
@@ -85,6 +86,8 @@ export function AppShell({ ctx, children, copilot = true }: { ctx: PageContext; 
     { ...navItem('/attribution', '/attribution'), label: 'Atribuição', icon: 'attr' },
     { ...navItem('/profit', '/profit'), label: 'Custos', icon: 'coin' },
     { ...navItem('/settings', '/settings'), label: 'Ajustes', icon: 'set' },
+    // The account's bank charges: owner-only while partners do not see them.
+    ...(accountCashShown(ctx) ? [{ ...navItem('/cobrancas', '/cobrancas'), label: 'Cobranças', icon: 'card' as const }] : []),
   ]
   // An archived store opened by id (its history) is listed too, so the picker
   // names what is on screen instead of silently showing another store.

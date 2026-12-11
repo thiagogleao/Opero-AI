@@ -141,7 +141,7 @@ const MCC_CATEGORY: Record<string, string> = {
 }
 
 // Vendor names. Word-bounded so "coffee" is not a fee and "online" is not LINE.
-const META_RE = /facebk|facebook|\bmeta (ads|platforms)\b|\bfb ads\b/
+export const META_RE = /facebk|facebook|\bmeta (ads|platforms)\b|\bfb ads\b/
 const TIKTOK_RE = /tiktok\s*\*?\s*(ads|business|for business)|ads\.tiktok|bytedance|\btt\s*ads\b/
 const SHOPIFY_RE = /shopify/
 const SHOPIFY_PAYOUT_RE = /payment from shopify|shopify/

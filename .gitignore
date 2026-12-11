@@ -35,3 +35,8 @@ opero-finance-plano.md
 acessos-passo-a-passo.md
 revolut_public.pem
 scripts/finance_push_task.md
+# Cobranças da conta: contas do Opero, cartões e regras reais (ids e nomes). Nunca commitar.
+scripts/account_charges_seed.sql
+# Relay: cartão já lido de cada movimento (memória do finance_push.mjs no PC). Nunca commitar.
+relay_card_ids.json
+relay_card_ids.json.tmp

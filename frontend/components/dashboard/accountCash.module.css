@@ -1,0 +1,66 @@
+/* Resultado da conta: the strip under the band and the /cobrancas list. Tokens only (spec §15). */
+
+/* ── The strip ── */
+.strip {
+  padding: var(--s4) var(--s5);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s2) var(--s4); align-items: start;
+}
+.main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.label { font-size: 13px; font-weight: 500; color: var(--tx-2); }
+.line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s4); }
+.value { font: 500 28px/1.05 var(--mono); letter-spacing: -.025em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.formula { font-size: 12.5px; color: var(--tx-3); line-height: 1.4; }
+.formula b { font-family: var(--mono); font-weight: 500; color: var(--tx-2); white-space: nowrap; }
+.subline { font-size: 12px; color: var(--tx-3); }
+.subline b { font-weight: 500; color: var(--tx-2); }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chips .num { font-family: var(--mono); }
+.side { display: flex; align-items: center; padding-top: 2px; }
+.link { color: var(--info); text-decoration: none; font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.link:hover { text-decoration: underline; }
+.empty { grid-column: 1 / -1; }
+@media (max-width: 767px) {
+  .strip { grid-template-columns: minmax(0, 1fr); padding: var(--s3) var(--s4); }
+  .value { font-size: 22px; }
+}
+
+/* Its placeholder while it streams. */
+.skel { padding: var(--s4) var(--s5); display: flex; flex-direction: column; gap: var(--s2); }
+
+/* ── The list (/cobrancas) ── */
+.page { display: flex; flex-direction: column; gap: var(--s4); }
+.total { font: 500 15px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.blockBody { display: flex; flex-direction: column; gap: var(--s3); }
+.who { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.whoName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
+.bank { color: var(--tx-2); white-space: nowrap; }
+.cat { color: var(--tx-2); }
+
+/* "A conferir" rows inside their callout */
+.checks { display: flex; flex-direction: column; gap: 6px; margin-top: var(--s2); }
+.checkRow {
+  display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 2px var(--s3); align-items: baseline;
+  font-size: 12.5px;
+}
+.checkRow .num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.checkWho { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checkWhy { grid-column: 2 / -1; font-size: 12px; color: var(--tx-3); }
+.date { color: var(--tx-3); font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+
+/* "Fora desta lista": a native disclosure */
+.out summary {
+  cursor: pointer; list-style: none; color: var(--info); font-size: 12.5px; width: max-content; border-radius: var(--r-xs);
+}
+.out summary::-webkit-details-marker { display: none; }
+.out summary:hover { text-decoration: underline; }
+.out summary:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.outRows { display: flex; flex-direction: column; margin-top: var(--s2); }
+.outRow {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: var(--s4); align-items: baseline;
+  padding: 7px 0; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--tx-2);
+}
+.outRow:first-child { border-top: 0; }
+.outRow .num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; color: var(--tx); }
+.outCount { color: var(--tx-3); white-space: nowrap; }
+.note { font-size: 12px; color: var(--tx-3); line-height: 1.4; }

@@ -42,6 +42,7 @@ import {
   Attention, ChargebackBlock, DailyBlock, DayBlock, frozenTitle, LedgerBlock, LiveFeed, notYetTitle, phoneBand, RefundsBlock, SharedAdsNotes, StoreList,
 } from './_components/Home'
 import { PhoneNumberBand } from './_components/NumberBand'
+import { AccountCash } from './_components/AccountCash'
 import { PeriodDetails } from './_components/PeriodDetails'
 import { DetailTabs } from './_components/Details'
 import { AlertsSheet, PeriodSheet, SettingsSheet } from './_components/Sheets'
@@ -464,6 +465,8 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
           ) : (
             <>
               <PhoneNumberBand band={pb.band} heading={shownName || 'Números do período'} />
+              {/* Resultado da conta: lucro − reembolsos e chargebacks − cobranças da conta (own fetch, out of the poll). */}
+              <AccountCash sel={sel} forceSignal={force} pollSignal={home.fetchedAt ?? 0} homeRange={fresh ? `${data.range.from}|${data.range.to}` : null} />
               <DayBlock data={data} />
               <DailyBlock data={data} />
               <PeriodDetails

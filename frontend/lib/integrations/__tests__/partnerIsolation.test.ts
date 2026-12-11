@@ -63,6 +63,9 @@ vi.mock('next/headers', () => ({
   headers: async () => new Headers(),
 }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: async () => ({ userId: ctl.clerkUserId }) }))
+// The /cobrancas page module (imported below) reaches server-only modules; in
+// node there is no client/server split to guard.
+vi.mock('server-only', () => ({}))
 
 const realFetch = globalThis.fetch
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -128,6 +131,7 @@ const routes = env.hasDb ? {
   shManual: await import('@/app/api/shopify/connect-manual/route'),
   shHealth: await import('@/app/api/shopify/token-health/route'),
   unlock: await import('@/app/api/mobile/unlock/route'),
+  mobileCharges: await import('@/app/api/mobile/charges/route'),
 } : null
 
 const { createOAuthState, viewerKey } = await import('@/lib/integrations/oauthState')
@@ -296,6 +300,24 @@ describe.skipIf(!env.hasDb)('partner isolation (production, read-only)', () => {
 
     it('reaches the database with valid SQL on its own store (refused only because the session is read-only)', async () => {
       const r = routes!
+    it('gets 404 on /cobrancas and no account result, even for its own stores (bank charges stay owner-only)', async () => {
+      const notFound = (e: unknown) => (e as { digest?: string })?.digest === 'NEXT_HTTP_ERROR_FALLBACK;404'
+      const page = await import('@/app/cobrancas/page')
+      const { ACCOUNT_CHARGES_PARTNER_VISIBLE, loadAccountCash } = await import('@/lib/views/accountCash')
+      expect(ACCOUNT_CHARGES_PARTNER_VISIBLE).toBe(false)
+      const own0 = own().find(s => !s.archived)
+      for (const sp of [{}, { loja: 'todas' }, ...(own0 ? [{ loja: own0.id }] : [])]) {
+        const meta = await page.generateMetadata({ searchParams: Promise.resolve(sp) }).then(() => 'resolved', e => e)
+        expect(notFound(meta), `generateMetadata ${JSON.stringify(sp)}`).toBe(true)
+        const res = await page.default({ searchParams: Promise.resolve(sp) }).then(() => 'resolved', e => e)
+        expect(notFound(res), `page ${JSON.stringify(sp)}`).toBe(true)
+      }
+      const view = await loadAccountCash({ kind: 'partner', userId }, own().map(s => ({ id: s.id, userId: s.user_id })),
+        { from: '2026-12-01', to: '2026-12-07' }, new Date('2026-12-08T12:00:00Z'))
+      expect(view).toBeNull()
+      expect(ctl.calls).toEqual([])
+    })
+
       const S = own().find(s => !s.archived)!
       for (const [label, run] of [
         ['archive', () => call(r.storeById, 'PATCH', `/api/stores/${S.id}`, { params: { id: S.id }, body: { archived: true } })],
@@ -330,6 +352,19 @@ describe.skipIf(!env.hasDb)('partner isolation (production, read-only)', () => {
     })
   })
 
+
+    it('has no access to /api/mobile/charges (account bank rows): the plain 404, for its own stores too', async () => {
+      const failures: string[] = []
+      const qs = ['store=all&period=today', ...fx!.stores.map(S => `store=${S.id}&period=30d`)]
+      for (const q of qs) {
+        ctl.calls.length = 0
+        const res = await call(routes!.mobileCharges, 'GET', `/api/mobile/charges?${q}`)
+        if (res.status !== 404 || res.text !== 'Not found') failures.push(`${q}: HTTP ${res.status}`)
+        if (ctl.calls.length) failures.push(`${q}: called ${ctl.calls.length} external URL(s)`)
+        assertNoLeak(res, `GET mobile/charges ${q}`)
+      }
+      expect(failures).toEqual([])
+    })
   describe('rules on linking ad accounts and Shopify credentials', () => {
     const THIAGO = 'user_3CVoVQYfnj1Ljnm3tf0iHP40fxX'
     const mokoo = () => fx!.stores.find(s => s.id === THIAGO)!

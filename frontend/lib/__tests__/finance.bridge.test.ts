@@ -217,3 +217,23 @@ describe('dayStartIso', () => {
     expect(dayStartIso('2026-03-09', 'America/New_York')).toBe('2026-03-09T04:00:00.000Z')
   })
 })
+
+// The account result (lib/views/accountCash.ts) subtracts bank charges from
+// the engine's cashResult. The bridge subtracts bank expenses itself, so it
+// must keep starting from netProfit: starting from cashResult or from the
+// account result would take the same charges off twice.
+describe('the bridge starts from netProfit, never from a cash result', () => {
+  it('operoProfit = Σ netProfit × share, whatever cashResult or account result ride along', () => {
+    const withCash = (t: BridgeTenantInput, extra: Record<string, number>) => ({ ...t, ...extra }) as BridgeTenantInput
+    const o = assembleOperation(op({
+      share: 0.5,
+      tenants: [
+        withCash(tenant({ tenantId: 'a', adjustments: 100, summary: { netProfit: 1000 } }), { cashResult: 900, accountResult: -5000 }),
+        withCash(tenant({ tenantId: 'b', adjustments: 0, summary: { netProfit: 300 } }), { cashResult: 300, accountResult: 42 }),
+      ],
+    }))
+    expect(o.operoProfit).toBe((1000 + 300) * 0.5)
+    // refunds and chargebacks are a separate step, not folded into the start
+    expect(o.steps.find(s => s.label === REFUNDS_LABEL)!.amount).toBe(-50)
+  })
+})

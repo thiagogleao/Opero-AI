@@ -36,6 +36,8 @@ import { loadSharedInWindow, loadSharedPairs, SHARED_LOOKBACK_DAYS } from '@/com
 import { pairBeforeSalesStart, pairBeforeStartText, pairOrdersIn, pairsMixedIn, sumMembers } from '@/components/portfolio/model'
 import { dateBeside } from '@/components/campaigns/storeStart'
 import { ARCHIVED_PARAM, ArchivedClosed, ArchivedList } from '@/components/portfolio/ArchivedSection'
+import { BlockBoundary } from '@/components/dashboard/BlockBoundary'
+import { AccountCashStrip, AccountCashStripSkeleton, accountCashStreams } from '@/components/dashboard/AccountCashStrip'
 import s from '@/components/portfolio/portfolio.module.css'
 
 export const metadata: Metadata = { title: 'Todas as lojas' }
@@ -148,6 +150,15 @@ export default async function OverviewPage({ searchParams }: { searchParams: Pro
             </PeriodDetails>
           }
         />
+
+        {/* Resultado das contas: lucro − reembolsos/chargebacks − each account's bank charges (owner-only). */}
+        {(await accountCashStreams(ctx)) && (
+          <Suspense fallback={<AccountCashStripSkeleton />}>
+            <BlockBoundary key={`contas:${ctx.range.from}:${ctx.range.to}:${ctx.split}`} title="Resultado das contas">
+              <AccountCashStrip ctx={ctx} />
+            </BlockBoundary>
+          </Suspense>
+        )}
 
         <Suspense fallback={<SkeletonBlock height={320} lines={2} />}>
           <StoresTable ctx={ctx} view={view} verdict={v} shared={shared} sharedNow={sharedNow} />
