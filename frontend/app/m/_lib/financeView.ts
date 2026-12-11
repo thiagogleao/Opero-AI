@@ -110,6 +110,8 @@ export function detailSummary(line: Pick<FinanceLine, 'kind' | 'detail'>): strin
       if (prev !== null) bits.push(`anterior ${formatMoney(prev)}`)
       const credit = num(d.credit)
       if (credit !== null && credit > 0) bits.push(`crédito com o fornecedor ${formatMoney(credit)} (conta como dinheiro)`)
+      const paid = num(d.paidPendingSum)
+      if (paid !== null && paid > 0) bits.push(`menos ${formatMoney(paid)} já pagos pelo banco, que a cobrança ainda não mostra`)
       return bits.length ? bits.join(' · ') : null
     }
     case 'meta': {

@@ -5,6 +5,7 @@ import { supplierPaymentsSince, latestDueByTenant, type SupplierDue } from './su
 import { inTransit, type InTransit } from './transactions'
 import { PAYOUTS_KEPT } from './readers/shopifyPayments'
 import { paidNotLanded, type Deposit } from './landing'
+import { pendingSupplierPayments, PAYMENT_DAYS, type BankSupplierPayment } from './supplierPaid'
 
 /**
  * The owner's Finanças: how much money is in his name right now.
@@ -340,6 +341,16 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
         AND (status IS NULL OR lower(status) NOT IN ('canceled', 'cancelled', 'returned', 'failed', 'declined', 'reverted'))`,
     [bankKeys])).map(r => ({ accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), text: r.text })) : []
 
+  // Supplier payments out of the PC-pushed banks (as the categorizer classes them, which the owner can
+  // correct on Gastos), for the ones no statement shows yet (supplierPaid.ts). USD only: that is what
+  // the bank readings count (Revolut's other-currency pockets are left out of them).
+  const debits: BankSupplierPayment[] = bankKeys.length && lines.some(l => l.kind === 'supplier') ? (await query<{ id: string; account_key: string; occurred_at: Date; amt: string; status: string | null; counterparty: string | null }>(
+    `SELECT id::text, account_key, occurred_at, (-amount)::text AS amt, status, counterparty
+       FROM finance_transactions
+      WHERE account_key = ANY($1) AND kind = 'supplier' AND upper(currency) = 'USD' AND amount < 0
+        AND occurred_at > now() - make_interval(days => $2)`,
+    [bankKeys, PAYMENT_DAYS])).map(r => ({ id: r.id, accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), status: r.status, counterparty: r.counterparty ?? '' })) : []
+
   let metaChargesError: string | null = null
   const raw: RawOperation[] = []
   for (const op of ops) {
@@ -420,6 +431,7 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
       }
     }
     landPaidPayouts(lines.filter(x => x.operation_id === op.id), out, readings, deposits)
+    await lowerSupplierDebt(lines.filter(x => x.operation_id === op.id), out, readings, debits, supplier)
     raw.push({ ...op, lines: out })
   }
 
@@ -459,6 +471,50 @@ function landPaidPayouts(
     const sum = round2(list.reduce((s, p) => s + p.amount, 0))
     if (list.length) l.value = round2(l.value! + sum)
     l.detail = { ...(l.detail as object ?? {}), paidNotLanded: list, paidNotLandedSum: sum, ...(res.note ? { landingNote: res.note } : {}) }
+  }
+}
+
+/**
+ * Takes off a box's supplier debt what its banks already paid the supplier and
+ * no statement shows yet (supplierPaid.ts), so a payment moves money from the
+ * bank to the debt instead of looking like a loss until the next statement.
+ * The bank does not say which store it paid: it comes off the box's debts from
+ * the largest down, each to 0, and what is left over (paid more than owed, or
+ * nothing owed) goes on the largest line as credit. Same share for every store
+ * of a box, so the box total is right either way.
+ */
+async function lowerSupplierDebt(
+  boxLines: LineRow[], out: RawLine[],
+  readings: Map<number, { good: Reading | null; last: Reading | null }>, debits: BankSupplierPayment[],
+  supplier: Map<string, SupplierDue>,
+): Promise<void> {
+  const banks = boxLines.filter(l => l.kind === 'pushed')
+  if (!banks.length || !boxLines.some(l => l.kind === 'supplier')) return
+  const readAt = new Map<string, string>()
+  for (const b of banks) { const g = readings.get(b.id)?.good; if (g && g.amount !== null) readAt.set(b.key, g.at) }
+  const mine = debits.filter(d => readAt.has(d.accountKey))
+  if (!mine.length) return
+  const tenants = [...new Set(boxLines.filter(l => l.kind === 'supplier' && l.tenant_id).map(l => l.tenant_id!))]
+  const latestAt = tenants.map(t => supplier.get(t)?.at).filter((a): a is string => !!a)
+  const since = new Date(Date.now() - (PAYMENT_DAYS + 5) * 86_400_000).toISOString()
+  const inferred = (await Promise.all(tenants.map(t => supplierPaymentsSince(t, since)))).flat()
+  const pending = pendingSupplierPayments({ payments: mine, readAt, statements: { latestAt, inferred }, now: new Date() })
+  const lines = out.filter(l => l.kind === 'supplier' && l.value !== null).sort((a, b) => b.value! - a.value!)
+  if (!pending.length || !lines.length) return
+  const sum = round2(pending.reduce((s, p) => s + p.amountUsd, 0))
+  const payments = pending.map(p => ({ accountKey: p.accountKey, occurredAt: p.occurredAt, amountUsd: p.amountUsd }))
+  const take = new Map<RawLine, number>()
+  let left = sum
+  for (const l of lines) {
+    if (left <= 0 || l.value! <= 0) break
+    const t = Math.min(l.value!, left)
+    take.set(l, t)
+    left = round2(left - t)
+  }
+  if (left > 0) take.set(lines[0], round2((take.get(lines[0]) ?? 0) + left))
+  for (const [l, t] of take) {
+    l.value = round2(l.value! - t)
+    l.detail = { ...(l.detail as object ?? {}), paidPendingSum: round2(t), paidPending: payments, paidPendingBox: sum }
   }
 }
 

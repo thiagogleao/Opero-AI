@@ -266,6 +266,7 @@ function LineDetail({ line, act, busy }: { line: FinanceLine; act: Act; busy: bo
           {num(d.newOrders) !== null && ` · pedidos novos ${money(num(d.newOrders) ?? 0)}`}
           {` · total devido ${money(num(d.totalDue) ?? 0)}`}
           {(num(d.credit) ?? 0) > 0 && ` · crédito com o fornecedor ${money(num(d.credit) ?? 0)} (conta como dinheiro)`}
+          {(num(d.paidPendingSum) ?? 0) > 0 && ` · menos ${money(num(d.paidPendingSum) ?? 0)} já pagos pelo banco, que a cobrança ainda não mostra`}
         </span>
         {invoiceId !== null && <Button onClick={remove} disabled={busy} tone="red" style={{ padding: '2px 8px', fontSize: 11 }}>Apagar esta cobrança</Button>}
       </div>
