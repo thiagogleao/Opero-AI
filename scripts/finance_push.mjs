@@ -289,6 +289,48 @@ async function postPush(base, token, body) {
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
+// ─── Airwallex (only when the server cannot reach it) ────────────────────────
+
+const AIRWALLEX_KEY = 'airwallex.main'
+const AIRWALLEX_DAYS = 10
+const FRONTEND = 'D:/adanalyzer/frontend'
+// The reader's own messages are short Portuguese text written by us; anything else is generic.
+const airwallexText = err => (err && err.name === 'ReaderError' && typeof err.message === 'string' ? err.message.slice(0, 200) : 'Airwallex: erro inesperado')
+
+async function readAirwallexOnPc(bancos, now) {
+  if (!bancos.AIRWALLEX_CLIENT_ID || !bancos.AIRWALLEX_API_KEY) throw Object.assign(new Error('Airwallex: chaves ausentes em bancos.env'), { name: 'ReaderError' })
+  // only inside this process, never printed
+  process.env.AIRWALLEX_CLIENT_ID = bancos.AIRWALLEX_CLIENT_ID
+  process.env.AIRWALLEX_API_KEY = bancos.AIRWALLEX_API_KEY
+  const { createJiti } = await import(`file:///${FRONTEND}/node_modules/jiti/lib/jiti.mjs`)
+  const jiti = createJiti(import.meta.url, { alias: { '@': FRONTEND } })
+  const aw = await jiti.import(`${FRONTEND}/lib/finance/readers/airwallex.ts`)
+  const rates = new Map([['USD', 1]])
+  const rate = async cur => {
+    const c = String(cur).toUpperCase()
+    if (!rates.has(c)) {
+      const j = await fetch(`https://api.frankfurter.app/latest?from=${encodeURIComponent(c)}&to=USD`).then(r => r.json()).catch(() => null)
+      rates.set(c, Number(j?.rates?.USD) || null)
+    }
+    return rates.get(c)
+  }
+  const r = await aw.readAirwallex({ rate })
+  const reading = { key: AIRWALLEX_KEY, amount: cents(r.valueUsd), readAt: now.toISOString(), detail: r.detail }
+  const from = new Date(now.getTime() - AIRWALLEX_DAYS * 86_400_000)
+  let txs = []
+  let txError = null
+  try {
+    const [bank, card] = await Promise.all([
+      aw.airwallexFinancialTransactions(AIRWALLEX_KEY, from, now),
+      aw.airwallexCardTransactions(AIRWALLEX_KEY, from, now),
+    ])
+    txs = [...bank, ...card]
+  } catch (err) {
+    txError = `movimentos da Airwallex não lidos (${airwallexText(err)})`
+  }
+  return { reading, transactions: txs, txError }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   const now = new Date()
@@ -322,6 +364,19 @@ async function main() {
     const msg = err instanceof RevolutError ? err.message : 'Revolut: erro inesperado'
     if (!(err instanceof RevolutError)) console.error('[finance_push] Revolut:', err?.name ?? 'erro')
     readings.push({ key: 'epoch.revolut', amount: null, readAt: now.toISOString(), error: msg })
+  }
+
+  // Airwallex refuses the server's IP, so the PC reads it when bancos.env has
+  // AIRWALLEX_ON_PC=1 (the server then skips the line: config.source = 'pc').
+  if (bancos.AIRWALLEX_ON_PC === '1') {
+    try {
+      const aw = await readAirwallexOnPc(bancos, now)
+      readings.push(aw.reading)
+      transactions.push(...aw.transactions)
+      if (aw.txError) notes.push(aw.txError)
+    } catch (err) {
+      readings.push({ key: AIRWALLEX_KEY, amount: null, readAt: now.toISOString(), error: airwallexText(err) })
+    }
   }
 
   const body = { action: 'push', readings, transactions }

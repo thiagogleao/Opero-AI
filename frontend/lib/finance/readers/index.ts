@@ -128,7 +128,10 @@ async function loadReaderLines(only?: string[]): Promise<ReaderLine[]> {
        FROM finance_lines l JOIN finance_operations o ON o.id = l.operation_id
       WHERE l.archived_at IS NULL AND o.archived_at IS NULL AND l.kind = ANY($1)
       ORDER BY l.position, l.id`, [READER_KINDS as unknown as string[]])
-  const lines = rows.map(r => ({ id: r.id, key: r.key, kind: r.kind, tenantId: r.tenant_id, config: r.config ?? {} }))
+  // config.source = 'pc': the owner's PC reads this line (e.g. Airwallex locks
+  // its key to his home IP), so the server leaves it alone.
+  const lines = rows.filter(r => r.config?.source !== 'pc')
+    .map(r => ({ id: r.id, key: r.key, kind: r.kind, tenantId: r.tenant_id, config: r.config ?? {} }))
   // `only` names line keys or whole kinds ('wise', 'shopify_payments')
   return only?.length ? lines.filter(l => only.includes(l.key) || only.includes(l.kind)) : lines
 }
