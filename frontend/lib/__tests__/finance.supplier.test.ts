@@ -4,7 +4,7 @@ vi.mock('../db', () => ({ query: vi.fn(), pool: {} }))
 vi.mock('../finance/core', () => ({ FinanceInputError: class FinanceInputError extends Error {} }))
 
 import { query } from '../db'
-import {
+import { supplierCredit,
   checkInvoices, inferPayments, parseMoney, parseSupplierMessages, saveSupplierInvoices, sameStatement, splitMessages,
   type ParsedInvoice, type SupplierTenant,
 } from '../finance/supplier'
@@ -180,6 +180,21 @@ describe('parseSupplierMessages: payments and balances', () => {
     const inv = one(wa('12/06/2026, 00:13:05', 'My friend, MOKOO has paid $3,200. The total amount due is $3,050.8. After deducting the amount due, you still have a remaining credit balance of $149.2, which can be used for future orders.'))
     expect(inv).toMatchObject({ newOrders: 0, previousDue: -149.2, totalDue: 0 })
     expect(inv.warning).toMatch(/crédito de \$149\.20/)
+    expect(supplierCredit(inv)).toBe(149.2)
+  })
+
+  it('a credit alone keeps its size: previous −credit, no new orders, 0 due', () => {
+    const inv = one(wa('01/09/2026, 03:00:00', 'My friend, the MOKOO store has a credit of $250, which can be used for future orders.'))
+    expect(inv).toMatchObject({ newOrders: 0, previousDue: -250, totalDue: 0 })
+    expect(supplierCredit(inv)).toBe(250)
+  })
+
+  it('supplierCredit: only a 0 due whose previous + new is negative is credit', () => {
+    expect(supplierCredit({ totalDue: 0, previousDue: -710.64, newOrders: 0 })).toBe(710.64)
+    expect(supplierCredit({ totalDue: 194.05, previousDue: -141.95, newOrders: 336 })).toBe(0)
+    expect(supplierCredit({ totalDue: 0, previousDue: 0, newOrders: 0 })).toBe(0)
+    expect(supplierCredit({ totalDue: 0, previousDue: null, newOrders: null })).toBe(0)
+    expect(supplierCredit({ totalDue: 0, previousDue: -50, newOrders: null })).toBe(0)
   })
 
   it('a payment repeated in the same message counts once', () => {
@@ -218,6 +233,22 @@ describe('parseSupplierMessages: payments and balances', () => {
   it('a summary written inline', () => {
     const r = parse(wa('05/09/2026, 04:19:49', 'My friend, the outstanding balance for the 7ad04d-2g store is $2,000.20, and the outstanding balance for the 8jcp3a-vk store is $3,000.80. The total amount due for both stores is $5,001.00. You paid $4,000 this time, leaving a remaining balance of $1,001.00.'))
     expect(r.invoices.map(i => [i.tenantId, i.totalDue])).toEqual([['squishy-world', 2000.2], ['dumpling-8j', 3000.8]])
+  })
+})
+
+describe('parseSupplierMessages: refunds and credits in summaries', () => {
+  it('a refund credited for future orders is one refund, not the balance: left unread', () => {
+    const r = parse(wa('02/09/2026, 03:00:00', 'My friend, we refunded $20 for the damaged item of the MOKOO store, which will be credited for future orders.'))
+    expect(r.invoices).toEqual([])
+    expect(r.unmatched.length).toBe(1)
+  })
+
+  it('a summary where one store holds credit keeps it as credit, not as a debt', () => {
+    const r = parse(wa('10/09/2026, 03:00:00', 'My friend, MOKOO has a credit of $710.64. Glooty total due is $300.'))
+    const mokoo = r.invoices.find(i => i.label === 'MOKOO')!
+    expect(mokoo).toMatchObject({ totalDue: 0, previousDue: -710.64, newOrders: 0 })
+    expect(supplierCredit(mokoo)).toBe(710.64)
+    expect(r.invoices.find(i => i.label === 'Glooty')).toMatchObject({ totalDue: 300 })
   })
 })
 
@@ -356,6 +387,24 @@ describe('inferPayments: windows, credit and orders-only days', () => {
     expect(inferPayments(pts, '2026-08-01T00:00:00Z')).toEqual([])
     const used = [p('2026-09-01T00:00:00Z', 0, null, null), p('2026-09-02T00:00:00Z', 20, 50, null)]
     expect(inferPayments(used, '2026-08-01T00:00:00Z')).toEqual([])
+  })
+
+  it('a payment made while the store is in credit of known size is still a payment', () => {
+    const more = [p('2026-09-01T00:00:00Z', 0, 0, -149.2), p('2026-09-05T00:00:00Z', 0, 300, -1149.2)]
+    expect(inferPayments(more, '2026-08-01T00:00:00Z')).toEqual([{ at: '2026-09-05T00:00:00Z', from: '2026-09-01T00:00:00Z', amount: 1000 }])
+    const intoDebt = [p('2026-09-01T00:00:00Z', 0, 0, -149.2), p('2026-09-05T00:00:00Z', 50.8, 300, -249.2)]
+    expect(inferPayments(intoDebt, '2026-08-01T00:00:00Z')).toEqual([{ at: '2026-09-05T00:00:00Z', from: '2026-09-01T00:00:00Z', amount: 100 }])
+    const spent = [p('2026-09-01T00:00:00Z', 0, 0, -149.2), p('2026-09-05T00:00:00Z', 150.8, 300, -149.2)]
+    expect(inferPayments(spent, '2026-08-01T00:00:00Z')).toEqual([])
+  })
+
+  it('two lone credit messages: the growth between them is a payment', () => {
+    const r = parse([
+      wa('01/09/2026, 03:00:00', 'My friend, the MOKOO store has a credit of $250, which can be used for future orders.'),
+      wa('05/09/2026, 03:00:00', 'My friend, the MOKOO store has a credit of $750, which can be used for future orders.'),
+    ].join('\n'))
+    const paid = inferPayments(r.invoices.map(i => ({ at: i.invoiceAt, totalDue: i.totalDue, newOrders: i.newOrders, previousDue: i.previousDue })), '2026-08-01T00:00:00Z')
+    expect(paid.map(x => x.amount)).toEqual([500])
   })
 
   it('a debt paid into credit still counts in full', () => {

@@ -4,6 +4,7 @@ import { metaOwed, type MetaOwed } from './meta'
 import { supplierPaymentsSince, latestDueByTenant, type SupplierDue } from './supplier'
 import { inTransit, type InTransit } from './transactions'
 import { PAYOUTS_KEPT } from './readers/shopifyPayments'
+import { paidNotLanded, type Deposit } from './landing'
 
 /**
  * The owner's Finanças: how much money is in his name right now.
@@ -320,6 +321,15 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
     if (d?.payouts) paymentsByTenant.set(l.tenant_id, d)
   }
 
+  // Shopify deposits into the PC-pushed banks, to tell which PAID payouts have landed
+  const bankKeys = lines.filter(l => l.kind === 'pushed').map(l => l.key)
+  const deposits: Deposit[] = bankKeys.length ? (await query<{ account_key: string; occurred_at: Date; amt: string; text: string }>(
+    `SELECT account_key, occurred_at, COALESCE(amount_usd, amount)::text AS amt, counterparty || ' ' || description AS text
+       FROM finance_transactions
+      WHERE account_key = ANY($1) AND occurred_at > now() - interval '20 days' AND COALESCE(amount_usd, amount) > 0
+        AND (status IS NULL OR lower(status) NOT IN ('canceled', 'cancelled', 'returned', 'failed', 'declined', 'reverted'))`,
+    [bankKeys])).map(r => ({ accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), text: r.text })) : []
+
   const raw: RawOperation[] = []
   for (const op of ops) {
     const out: RawLine[] = []
@@ -344,7 +354,8 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
         })
       } else if (l.kind === 'supplier') {
         const due = l.tenant_id ? supplier.get(l.tenant_id) : undefined
-        out.push({ ...base, value: due ? due.totalDue : null, at: due?.at ?? null, source: due?.source ?? null, error: null, detail: due ?? null })
+        // a credit left with the supplier is a negative debt: it adds to the box
+        out.push({ ...base, value: due ? (due.credit > 0 ? -due.credit : due.totalDue) : null, at: due?.at ?? null, source: due?.source ?? null, error: null, detail: due ?? null })
       } else if (l.kind === 'balance_estimate') {
         const anchor = readings.get(l.id)?.good
         const payments = l.tenant_id ? paymentsByTenant.get(l.tenant_id) : undefined
@@ -381,6 +392,7 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
         })
       }
     }
+    landPaidPayouts(lines.filter(x => x.operation_id === op.id), out, readings, deposits)
     raw.push({ ...op, lines: out })
   }
 
@@ -389,6 +401,38 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
   const unassigned = new Map<string, number>()
   for (const a of meta?.accounts ?? []) if (a.owedUsd > 0 && !assigned.has(a.tenantId)) unassigned.set(a.store, round2((unassigned.get(a.store) ?? 0) + a.owedUsd))
   return { raw, meta, metaError, metaUnassigned: [...unassigned].map(([store, owedUsd]) => ({ store, owedUsd })) }
+}
+
+/**
+ * Adds to each Shopify line of a box the payouts already PAID that its banks
+ * (PC-pushed lines) do not show yet (see landing.ts). Boxes without a pushed
+ * bank (MOKOO's Shopify Balance has its own estimate) are left alone.
+ */
+function landPaidPayouts(
+  boxLines: LineRow[], out: RawLine[],
+  readings: Map<number, { good: Reading | null; last: Reading | null }>, deposits: Deposit[],
+): void {
+  const banks = boxLines.filter(l => l.kind === 'pushed')
+  const shops = out.filter(l => l.kind === 'shopify_payments' && l.value !== null)
+  if (!banks.length || !shops.length) return
+  const bankReadings = banks.map(l => {
+    const g = readings.get(l.id)?.good
+    const txFrom = g && g.amount !== null ? (g.detail as { txFrom?: unknown } | null)?.txFrom : null
+    return { key: l.key, at: g?.at ?? '', txFrom: typeof txFrom === 'string' ? txFrom : null }
+  })
+  const keys = new Set(banks.map(l => l.key))
+  const res = paidNotLanded({
+    banks: bankReadings,
+    stores: shops.map(l => ({ lineId: l.id, payouts: ((l.detail as ShopifyPaymentsDetail | null)?.payouts ?? []) })),
+    deposits: deposits.filter(d => keys.has(d.accountKey)),
+    today: financeToday(new Date()),
+  })
+  for (const l of shops) {
+    const list = res.perLine.get(l.id) ?? []
+    const sum = round2(list.reduce((s, p) => s + p.amount, 0))
+    if (list.length) l.value = round2(l.value! + sum)
+    l.detail = { ...(l.detail as object ?? {}), paidNotLanded: list, paidNotLandedSum: sum, ...(res.note ? { landingNote: res.note } : {}) }
+  }
 }
 
 export async function loadEntries(): Promise<FinanceEntry[]> {

@@ -40,7 +40,23 @@ const SUPPLIER_TZ = 'America/Sao_Paulo'
 // `|| 0` turns -0 into 0, so a payment note reads "new charges 0", not "-0"
 const round2 = (n: number) => Math.round(n * 100) / 100 || 0
 
-export interface SupplierDue { tenantId: string; label: string; totalDue: number; at: string; source: string; invoiceId: number; newOrders: number | null; previousDue: number | null }
+export interface SupplierDue {
+  tenantId: string; label: string; totalDue: number; at: string; source: string; invoiceId: number; newOrders: number | null; previousDue: number | null
+  /** Credit left with the supplier (money of the store's), 0 when there is none. */
+  credit: number
+}
+
+/**
+ * The credit a statement leaves with the supplier. A total that would be
+ * negative is stored as 0 due, with previous + new still adding up to the true
+ * (negative) total, so the credit is recovered from them. It is the store's
+ * money and counts in the total like any balance.
+ */
+export function supplierCredit(s: { totalDue: number; newOrders: number | null; previousDue: number | null }): number {
+  if (s.totalDue !== 0 || s.previousDue === null || s.newOrders === null) return 0
+  const trueTotal = round2(s.previousDue + s.newOrders)
+  return trueTotal < 0 ? -trueTotal : 0
+}
 
 export interface ParsedInvoice {
   label: string
@@ -456,7 +472,10 @@ function readSingle(body: string): SingleResult {
     // "Paid $X <store>" is the owner's own note, not a statement
     if (r === 'payment') return null
     if (r === 'credit' || CREDIT_FINAL.test(`${lc.near} ${lc.sentence}`)) {
-      return { newOrders: null, previousDue: null, totalDue: 0, warning: `crédito de ${fmt(v)} com o fornecedor; guardado como devido 0` }
+      // "refunded $20 … credited for future orders" is one refund, not the store's balance: shown unread
+      if (/refund|cancel|damag|compensat|reimburs|\breturn/.test(`${lc.near} ${lc.sentence} ${lc.after}`)) return null
+      // previous −credit + no new orders: the credit stays recoverable and counts as the store's money
+      return { newOrders: 0, previousDue: round2(-v), totalDue: 0, warning: `crédito de ${fmt(v)} com o fornecedor; conta como dinheiro da loja` }
     }
     // "The total for the Mokoo store is $1500.65", "The remaining balance for VANTA is $1000.4"
     if (r === null && /\btotal\b|balance|\bdue\b|payable|outstanding/.test(`${lc.far} ${lc.after}`)) return { newOrders: null, previousDue: null, totalDue: v }
@@ -540,7 +559,7 @@ function readSingle(body: string): SingleResult {
     newOrders = null
   }
   const totalDue = round2(Math.max(finalTrue, 0))
-  if (finalTrue < 0) warnings.push(`crédito de ${fmt(-finalTrue)} com o fornecedor; guardado como devido 0`)
+  if (finalTrue < 0) warnings.push(`crédito de ${fmt(-finalTrue)} com o fornecedor; conta como dinheiro da loja`)
   // previousDue is whatever makes previous + new = total, so the payment between two statements adds up.
   // It uses the true total: when the message leaves credit (stored as total 0), previousDue keeps that
   // credit as a negative balance, so a payment that overshoots into credit is counted in full
@@ -591,7 +610,11 @@ export function parseSupplierMessages(text: string, tenants: SupplierTenant[], n
         const seg = toks.filter((t, i) => !operand[i] && t.start >= m.end && t.start < until)
         if (!seg.length) return
         let r: NonNullable<SingleResult> = { newOrders: null, previousDue: null, totalDue: round2(Math.max(seg[0].value, 0)) }
-        if (seg.length > 1) {
+        if (seg.length === 1) {
+          // one amount: its words say whether it is a total, the day's orders or a credit
+          const read = readSingle(body.slice(m.end, until))
+          if (read) r = read
+        } else {
           const read = readSingle(body.slice(m.end, until))
           // several amounts but no readable total: show the message instead of guessing
           if (!read) { unread = true; return }
@@ -756,6 +779,7 @@ export async function latestDueByTenant(): Promise<Map<string, SupplierDue>> {
     out.set(r.tenant_id!, {
       tenantId: r.tenant_id!, label: r.label, totalDue: Number(r.total_due), at: r.invoice_at.toISOString(), source: r.source,
       invoiceId: r.id, newOrders: numOrNull(r.new_orders), previousDue: numOrNull(r.previous_due),
+      credit: supplierCredit({ totalDue: Number(r.total_due), newOrders: numOrNull(r.new_orders), previousDue: numOrNull(r.previous_due) }),
     })
   }
   return out
@@ -788,10 +812,13 @@ export function inferPayments(points: StatementPoint[], sinceIso: string): Suppl
       : later.newOrders !== null ? later.totalDue - later.newOrders
       : null
     if (prev === null) continue
-    // a total of 0 may be a credit stored as 0, whose real (negative) value is unknown: the later
-    // statement spending that credit is not a payment
-    if (earlier.totalDue <= 0) prev = Math.max(prev, 0)
-    const paid = earlier.totalDue - prev
+    // a credit of known size (previous + new kept it) is the earlier true total, so a payment made
+    // while in credit is still seen; it already counts as money in the supplier line
+    const credit = supplierCredit(earlier)
+    // a total of 0 whose credit size is unknown (older rows): the later statement spending that
+    // credit is not a payment
+    if (credit === 0 && earlier.totalDue <= 0) prev = Math.max(prev, 0)
+    const paid = (credit > 0 ? -credit : earlier.totalDue) - prev
     if (paid > 0.5) out.push({ at: later.at, from: earlier.at, amount: round2(paid) })
   }
   return out

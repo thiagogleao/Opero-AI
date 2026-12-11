@@ -185,7 +185,9 @@ function LineDetail({ line, act, busy }: { line: FinanceLine; act: Act; busy: bo
         <div>
           Saldo {money(num(d.balance) ?? 0)} · Reserva {money(num(d.reserve) ?? 0)}
           {d.reserveAt ? ` (lida ${ago(str(d.reserveAt))})` : ''} · Agendado {money(num(d.scheduled) ?? 0)} · A caminho do banco {money(num(d.inTransit) ?? 0)}
+          {(num(d.paidNotLandedSum) ?? 0) > 0 && ` · Pago, ainda não caiu no banco ${money(num(d.paidNotLandedSum) ?? 0)}`}
         </div>
+        {typeof d.landingNote === 'string' && <div style={{ color: '#a78b4a' }}>{d.landingNote}</div>}
         {payouts.length > 0 && (
           <table style={{ borderCollapse: 'collapse', marginTop: 4 }}>
             <tbody>
@@ -256,6 +258,7 @@ function LineDetail({ line, act, busy }: { line: FinanceLine; act: Act; busy: bo
           {num(d.previousDue) !== null && ` · anterior ${money(num(d.previousDue) ?? 0)}`}
           {num(d.newOrders) !== null && ` · pedidos novos ${money(num(d.newOrders) ?? 0)}`}
           {` · total devido ${money(num(d.totalDue) ?? 0)}`}
+          {(num(d.credit) ?? 0) > 0 && ` · crédito com o fornecedor ${money(num(d.credit) ?? 0)} (conta como dinheiro)`}
         </span>
         {invoiceId !== null && <Button onClick={remove} disabled={busy} tone="red" style={{ padding: '2px 8px', fontSize: 11 }}>Apagar esta cobrança</Button>}
       </div>

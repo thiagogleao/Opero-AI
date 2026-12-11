@@ -76,8 +76,11 @@ export function detailSummary(line: Pick<FinanceLine, 'kind' | 'detail'>): strin
   if (!d) return null
   switch (line.kind) {
     case 'shopify_payments': {
-      const parts: [string, number | null][] = [['saldo', num(d.balance)], ['reserva', num(d.reserve)], ['agendado', num(d.scheduled)], ['a caminho', num(d.inTransit)]]
+      const parts: [string, number | null][] = [['saldo', num(d.balance)], ['reserva', num(d.reserve)], ['agendado', num(d.scheduled)], ['a caminho', num(d.inTransit)],
+        // PAID by Shopify, deposit not yet in the bank's movements
+        ['pago, ainda não caiu no banco', num(d.paidNotLandedSum)]]
       const shown = parts.filter(([, v]) => v !== null && Math.abs(v) >= 0.005).map(([k, v]) => `${k} ${formatMoney(v)}`)
+      if (typeof d.landingNote === 'string' && d.landingNote.trim()) shown.push(d.landingNote.trim())
       return shown.length ? shown.join(' · ') : null
     }
     case 'balance_estimate': {
@@ -103,6 +106,8 @@ export function detailSummary(line: Pick<FinanceLine, 'kind' | 'detail'>): strin
       if (orders !== null) bits.push(`pedidos novos ${formatMoney(orders)}`)
       const prev = num(d.previousDue)
       if (prev !== null) bits.push(`anterior ${formatMoney(prev)}`)
+      const credit = num(d.credit)
+      if (credit !== null && credit > 0) bits.push(`crédito com o fornecedor ${formatMoney(credit)} (conta como dinheiro)`)
       return bits.length ? bits.join(' · ') : null
     }
     case 'meta': {

@@ -161,6 +161,8 @@ async function readRevolut(bancos, now) {
 
   const accountCurrency = new Map(accounts.map(a => [a.id, a.currency]))
   const from = new Date(now.getTime() - REVOLUT_DAYS * 86400_000).toISOString().slice(0, 10)
+  // how far back the movements go: the server uses it to tell which PAID Shopify payouts have landed
+  detail.txFrom = from
   const txs = []
   // Newest first, at most 1000 per page; walk back with `to` until a short page.
   let to = null
@@ -222,6 +224,13 @@ export function relayToPush(json, relayKeys, now = new Date()) {
   const readAt = new Date(readAtMs).toISOString()
   if (!Array.isArray(json.accounts)) throw new Error('arquivo do Relay sem accounts')
 
+  // the occurredAfter day the task used for every account's movements (optional; without it the
+  // server cannot tell which PAID Shopify payouts already reached these accounts)
+  const txFrom = typeof json.transactionsFrom === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(json.transactionsFrom) && Array.isArray(json.transactions)
+    ? json.transactionsFrom : null
+  if (txFrom && Date.parse(`${txFrom}T00:00:00Z`) > readAtMs) throw new Error('transactionsFrom do Relay depois do readAt')
+  // an account whose movement list came empty gets no window: the server then checks nothing against it
+  const withTx = new Set((Array.isArray(json.transactions) ? json.transactions : []).map(t => t?.accountKey))
   const readings = []
   for (const a of json.accounts) {
     if (!relayKeys.includes(a?.key)) throw new Error(`conta do Relay desconhecida: ${String(a?.key)}`)
@@ -231,7 +240,7 @@ export function relayToPush(json, relayKeys, now = new Date()) {
     const vals = [current, available].filter(Number.isFinite)
     if (!vals.length) throw new Error(`saldo inválido em ${a.key}`)
     // owner's rule: Relay always counts by the larger of current and available
-    readings.push({ key: a.key, amount: cents(Math.max(...vals)), readAt, detail: { current: Number.isFinite(current) ? cents(current) : null, available: Number.isFinite(available) ? cents(available) : null } })
+    readings.push({ key: a.key, amount: cents(Math.max(...vals)), readAt, detail: { current: Number.isFinite(current) ? cents(current) : null, available: Number.isFinite(available) ? cents(available) : null, ...(txFrom && withTx.has(a.key) ? { txFrom } : {}) } })
   }
   const missing = relayKeys.filter(k => !readings.some(r => r.key === k))
 
