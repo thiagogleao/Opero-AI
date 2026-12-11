@@ -1,7 +1,14 @@
 import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, shell, dialog } from 'electron'
 import { join } from 'path'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
-import { getTenants, getStoreStats, getDailyData, getAlerts, testConnection, prefetchAll, invalidateCache, MissingTokenError } from './db'
+import { getTenants, getStoreStats, getDailyData, getDailyRange, getAlerts, getPortfolio, testConnection, prefetchAll, getFinance, financeAction, getFinanceView, invalidateCache, MissingTokenError } from './db'
+import type { FinanceViewQuery, PortfolioQuery } from '../preload'
+
+/** Today on this machine's clock (Brazil), not UTC: after 21:00 UTC is already tomorrow. */
+function localToday(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
 
 process.on('uncaughtException', (err) => {
   dialog.showErrorBox('Erro Opero Finance', err.stack ?? err.message)
@@ -114,8 +121,8 @@ function createTray() {
   tray.setToolTip('Opero Finance')
 
   const menu = Menu.buildFromTemplate([
-    { label: 'Abrir Início', click: () => { openWindow('home') } },
-    { label: 'Briefing de hoje', click: () => { openWindow('briefing') } },
+    { label: 'Abrir Início', click: () => { openWindow('home', true) } },
+    { label: 'Briefing de hoje', click: () => { openWindow('briefing', true) } },
     { type: 'separator' },
     { label: 'Sair', click: () => { app.quit() } }
   ])
@@ -124,17 +131,16 @@ function createTray() {
   tray.on('click', () => openWindow('home'))
 }
 
-function openWindow(route: 'briefing' | 'home' | 'dashboard') {
+function openWindow(route: 'briefing' | 'home' | 'dashboard', navigate = false) {
   if (!mainWindow) {
     createWindow(route)
   } else {
     mainWindow.show()
     mainWindow.focus()
-    if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
-      mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'] + '#' + route)
-    } else {
-      mainWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: route })
-    }
+    // Reloading the page here threw away what was on screen and every number
+    // with it. The window keeps its page; the screens refresh on focus, and a
+    // menu choice only changes the tab.
+    if (navigate) mainWindow.webContents.send('navigate', route)
   }
 }
 
@@ -164,10 +170,20 @@ function registerIPC() {
     return getDailyData(tenant, days)
   })
 
-  ipcMain.handle('get-alerts', async () => {
+  ipcMain.handle('get-daily-range', async (_e, tenantId: string, dateFrom: string, dateTo: string) => {
     const tenants = await getTenants()
-    return getAlerts(tenants)
+    const tenant = tenants.find(t => t.id === tenantId)
+    if (!tenant) throw new Error('Tenant not found')
+    return getDailyRange(tenant, dateFrom, dateTo)
   })
+
+  ipcMain.handle('get-alerts', () => getAlerts())
+
+  ipcMain.handle('get-portfolio', (_e, q: PortfolioQuery) => getPortfolio(q))
+
+  ipcMain.handle('get-finance', (_e, fresh?: boolean) => getFinance(!!fresh))
+  ipcMain.handle('finance-action', (_e, body: Record<string, unknown>) => financeAction(body))
+  ipcMain.handle('get-finance-view', (_e, q: FinanceViewQuery) => getFinanceView(q))
 
   ipcMain.handle('get-state', () => readState())
 
@@ -178,11 +194,7 @@ function registerIPC() {
 
   ipcMain.handle('open-url', (_e, url: string) => shell.openExternal(url))
 
-  ipcMain.handle('refresh-cache', async () => {
-    invalidateCache()
-    const ts = await getTenants()
-    await prefetchAll(ts)
-  })
+  ipcMain.handle('refresh-cache', () => { invalidateCache() })
 }
 
 // ─── App lifecycle ────────────────────────────────────────────────────────────
@@ -198,7 +210,7 @@ app.whenReady().then(() => {
   // the one failure the user has to act on, so it gets said out loud instead of
   // leaving every page silently empty.
   getTenants()
-    .then(ts => prefetchAll(ts))
+    .then(() => prefetchAll())
     .catch(err => {
       if (err instanceof MissingTokenError) dialog.showErrorBox('Opero Finance', err.message)
     })
@@ -210,7 +222,7 @@ app.whenReady().then(() => {
   }
 
   const state = readState()
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localToday()
   const briefingSeenToday = state['briefingDate'] === today
 
   // Always show a window at startup, login included — this is meant to be the

@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react'
-import type { StoreStats, Alert } from '../../../preload'
+import { useEffect } from 'react'
+import type { Alert, Portfolio, PortfolioStore } from '../../../preload'
+import { localIso, readPortfolio, resultOf } from '../lib/portfolio'
+import { useLive } from '../lib/useLive'
 
 type Props = { onOpenDashboard: () => void }
 
@@ -18,54 +20,42 @@ function ptDate(d: Date) {
   return d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
 }
 
-function dateRange(daysAgo: number) {
-  const to = new Date(); to.setDate(to.getDate() - 1)
-  const from = new Date(); from.setDate(from.getDate() - daysAgo)
-  const fmt = (d: Date) => d.toISOString().slice(0, 10)
-  return { from: fmt(from), to: fmt(to) }
+
+interface BriefingData { yesterday: Portfolio; month: Portfolio; alerts: Alert[] }
+
+async function loadBriefing(): Promise<BriefingData> {
+  // The phone's "Ontem" and "30 dias": its calendar, its stores in the sum.
+  const [yesterday, month, alerts] = await Promise.all([
+    window.api.getPortfolio({ period: 'yesterday' }),
+    window.api.getPortfolio({ period: '30d' }),
+    window.api.getAlerts().catch(() => [] as Alert[]),
+  ])
+  return { yesterday, month, alerts }
 }
 
 export default function Briefing({ onOpenDashboard }: Props) {
-  const [loading, setLoading] = useState(true)
-  const [yesterday, setYesterday] = useState<StoreStats[]>([])
-  const [month, setMonth] = useState<StoreStats[]>([])
-  const [alerts, setAlerts] = useState<Alert[]>([])
-  const [dbOk, setDbOk] = useState(true)
+  // useLive asks again when the window comes back to the front: the window
+  // now keeps its page between tray visits, so a mount-only load would show
+  // last night's "Ontem" the next morning.
+  const { data, error, at } = useLive('briefing', loadBriefing)
+  const loading = !data && !error
+  const yesterday = data?.yesterday ?? null
+  const month = data?.month ?? null
+  const alerts = data?.alerts ?? []
 
+  // Mark briefing as seen today — on this machine's calendar: in UTC, after
+  // 21:00 it was already "tomorrow" and the next morning was skipped.
   useEffect(() => {
-    async function load() {
-      try {
-        const ok = await window.api.testConnection()
-        setDbOk(ok)
-        if (!ok) { setLoading(false); return }
+    if (data) window.api.setState({ briefingDate: localIso() }).catch(() => null)
+  }, [data])
 
-        const yest = dateRange(1)
-        const mo = dateRange(30)
-
-        const [y, m, a] = await Promise.all([
-          window.api.getAllStoresStats(yest.to, yest.to),
-          window.api.getAllStoresStats(mo.from, mo.to),
-          window.api.getAlerts()
-        ])
-
-        setYesterday(y)
-        setMonth(m)
-        setAlerts(a)
-
-        // Mark briefing as seen today
-        await window.api.setState({ briefingDate: new Date().toISOString().slice(0, 10) })
-      } catch (e) {
-        console.error(e)
-        setDbOk(false)
-      } finally {
-        setLoading(false)
-      }
-    }
-    load()
-  }, [])
-
-  const totalYesterdayProfit = yesterday.reduce((s, x) => s + x.profit, 0)
-  const totalMonthProfit = month.reduce((s, x) => s + x.profit, 0)
+  const yr = yesterday ? readPortfolio(yesterday) : null
+  const mr = month ? readPortfolio(month) : null
+  const totalYesterdayProfit = yr ? resultOf(yr.totals, yr.withCosts) : 0
+  const totalMonthProfit = mr ? resultOf(mr.totals, mr.withCosts) : 0
+  const storeResult = (s: PortfolioStore) => resultOf(s.totals, s.configured)
+  const yStores = yr ? [...yr.judged, ...yr.excluded] : []
+  const excludedNote = yr && yr.excluded.length ? ` · sem ${yr.excluded.map(s => s.name).join(', ')} (sem custos)` : ''
 
   return (
     <div style={{
@@ -82,9 +72,9 @@ export default function Briefing({ onOpenDashboard }: Props) {
         </div>
       </div>
 
-      {!dbOk && (
+      {error && (
         <div className="card" style={{ background: '#2a1010', borderColor: 'var(--red)', color: 'var(--red)', textAlign: 'center' }}>
-          ⚠ Sem conexão com o banco de dados. Verifique sua internet.
+          ⚠ {data ? 'Não atualizou' : 'Não consegui buscar os números'}: {error}{data && at ? ` Números de ${new Date(at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}.` : ''}
         </div>
       )}
 
@@ -95,7 +85,7 @@ export default function Briefing({ onOpenDashboard }: Props) {
         </div>
       )}
 
-      {!loading && dbOk && (
+      {data && (
         <>
           {/* Alerts */}
           {alerts.length > 0 && (
@@ -120,63 +110,65 @@ export default function Briefing({ onOpenDashboard }: Props) {
               <div className="muted" style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: 1 }}>Lucro Ontem</div>
               <div style={{ fontSize: 32, fontWeight: 700, marginTop: 8 }}
                 className={totalYesterdayProfit >= 0 ? 'pos' : 'neg'}>
-                {totalYesterdayProfit >= 0 ? '+' : ''}${fmt(totalYesterdayProfit, 2)}
+                {totalYesterdayProfit >= 0 ? '+' : '-'}${fmt(Math.abs(totalYesterdayProfit), 2)}
               </div>
               <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                {yesterday.reduce((s, x) => s + x.orders, 0)} pedidos • todas as lojas
+                {yr?.totals.orders ?? 0} pedidos • {yesterday?.rangeLabel}{excludedNote}
               </div>
             </div>
             <div className="card" style={{ textAlign: 'center' }}>
-              <div className="muted" style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: 1 }}>Lucro Últimos 30d</div>
+              <div className="muted" style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: 1 }}>Lucro Últimos 30 dias</div>
               <div style={{ fontSize: 32, fontWeight: 700, marginTop: 8 }}
                 className={totalMonthProfit >= 0 ? 'pos' : 'neg'}>
-                {totalMonthProfit >= 0 ? '+' : ''}${fmt(totalMonthProfit, 2)}
+                {totalMonthProfit >= 0 ? '+' : '-'}${fmt(Math.abs(totalMonthProfit), 2)}
               </div>
               <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                {month.reduce((s, x) => s + x.orders, 0)} pedidos • todas as lojas
+                {mr?.totals.orders ?? 0} pedidos • {month?.rangeLabel}
               </div>
             </div>
           </div>
 
           {/* Per-store cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(yesterday.length, 3)}, 1fr)`, gap: 14, width: '100%' }}>
-            {yesterday.map((store, i) => {
-              const mo = month.find(m => m.tenantId === store.tenantId)
+          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.max(1, Math.min(yStores.length, 3))}, 1fr)`, gap: 14, width: '100%' }}>
+            {yStores.map(store => {
+              const mo = month?.stores.find(m => m.id === store.id)
+              const profit = storeResult(store)
+              const moProfit = mo ? storeResult(mo) : null
               return (
-                <div key={store.tenantId} className="card" style={{ position: 'relative' }}>
+                <div key={store.id} className="card" style={{ position: 'relative', opacity: store.configured ? 1 : 0.7 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                    <span style={{ fontWeight: 600, fontSize: 15 }}>{store.displayName}</span>
+                    <span style={{ fontWeight: 600, fontSize: 15 }}>{store.name}</span>
                     <span style={{
                       fontSize: 11, padding: '2px 8px', borderRadius: 20,
-                      background: store.orders > 0 ? '#0d2a1a' : '#1a0d0d',
-                      color: store.orders > 0 ? 'var(--green)' : 'var(--muted)'
+                      background: store.totals.orders > 0 ? '#0d2a1a' : '#1a0d0d',
+                      color: store.totals.orders > 0 ? 'var(--green)' : 'var(--muted)'
                     }}>
-                      {store.orders > 0 ? `${store.orders} pedidos` : 'Sem pedidos'}
+                      {store.totals.orders > 0 ? `${store.totals.orders} pedidos` : 'Sem pedidos'}
                     </span>
                   </div>
                   <div style={{ marginBottom: 4 }}>
-                    <span className="muted" style={{ fontSize: 11 }}>Lucro ontem</span>
+                    <span className="muted" style={{ fontSize: 11 }}>{store.configured ? 'Lucro ontem' : 'Receita − anúncios ontem (sem custos)'}</span>
                     <div style={{ fontSize: 22, fontWeight: 700 }}
-                      className={store.profit >= 0 ? 'pos' : 'neg'}>
-                      {store.profit >= 0 ? '+' : ''}${fmt(store.profit, 2)}
+                      className={profit >= 0 ? 'pos' : 'neg'}>
+                      {profit >= 0 ? '+' : '-'}${fmt(Math.abs(profit), 2)}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 16, marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
                     <div>
                       <div className="muted" style={{ fontSize: 11 }}>Receita</div>
-                      <div style={{ fontSize: 13, fontWeight: 600 }}>${fmt(store.revenue, 0)}</div>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>${fmt(store.totals.revenue, 0)}</div>
                     </div>
                     <div>
-                      <div className="muted" style={{ fontSize: 11 }}>Mês</div>
+                      <div className="muted" style={{ fontSize: 11 }}>30 dias</div>
                       <div style={{ fontSize: 13, fontWeight: 600 }}
-                        className={mo && mo.profit >= 0 ? 'pos' : 'neg'}>
-                        {mo ? `${mo.profit >= 0 ? '+' : ''}$${fmt(mo.profit, 0)}` : '—'}
+                        className={moProfit !== null && moProfit >= 0 ? 'pos' : 'neg'}>
+                        {moProfit !== null ? `${moProfit >= 0 ? '+' : '-'}$${fmt(Math.abs(moProfit), 0)}` : '—'}
                       </div>
                     </div>
                     <div>
                       <div className="muted" style={{ fontSize: 11 }}>Margem</div>
                       <div style={{ fontSize: 13, fontWeight: 600 }}>
-                        {store.configured ? `${store.margin.toFixed(1)}%` : 'N/A'}
+                        {store.configured && store.totals.margin !== null ? `${store.totals.margin.toFixed(1)}%` : 'N/A'}
                       </div>
                     </div>
                   </div>

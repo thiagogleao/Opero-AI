@@ -1,43 +1,62 @@
-import { useEffect, useState, useCallback, useMemo } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   AreaChart, Area, LineChart, Line,
   XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine, Legend
 } from 'recharts'
-import type { StoreStats, Tenant, DailyPoint } from '../../../preload'
+import type { DailyPoint, Portfolio, PortfolioQuery, PortfolioStore } from '../../../preload'
+import { STORE_COLORS, readPortfolio, resultOf, localIso, addDays, freshestAge, agoText, channelRoas, adChannelOf, type PortfolioReading } from '../lib/portfolio'
+import { useLive } from '../lib/useLive'
 
-type Period = '7d' | '30d' | '90d' | 'all'
+/**
+ * Lojas. Numbers from /api/mobile, as on the phone: "Todas" sums the stores
+ * the phone sums, and one store alone is read on its own calendar (Hibikura on
+ * Tokyo's). The cost cards add up to the profit: Receita − Produto − Taxas −
+ * Frete e extras (shown when there are any) − Anúncios (Meta + Shop) − custos
+ * fixos = Lucro. The engine's variableCosts = productCost + fees + shipping +
+ * perOrderExtras (frontend/lib/engine/pnl.ts).
+ */
 
-// Module-level cache survives tab switches (component unmount/remount)
-const DASH_CACHE_MS = 5 * 60 * 1000
-const _dashCache = new Map<Period, {
-  tenants: Tenant[]; stats: StoreStats[]
-  dailyByTenant: Record<string, DailyPoint[]>; ts: number
-}>()
+type Period = '7d' | '30d' | '90d' | '12m'
+const PERIOD_LABEL: Record<Period, string> = { '7d': '7 dias', '30d': '30 dias', '90d': '90 dias', '12m': '12 meses' }
 
-const STORE_COLORS = ['#22c55e', '#3b82f6', '#f59e0b', '#a855f7', '#ef4444', '#06b6d4']
+function queryOf(period: Period, store: string): PortfolioQuery {
+  const s = store === '__all__' ? undefined : store
+  if (period !== '12m') return { period, store: s }
+  // The API reads at most 366 days. The machine's clock is Brazil's, the
+  // calendar the phone's "Todas" uses.
+  const yesterday = addDays(localIso(), -1)
+  return { period: 'custom', from: addDays(yesterday, -364), to: yesterday, store: s }
+}
+
+interface DashData {
+  /** Always the whole portfolio: the store tabs and colours come from it. */
+  all: Portfolio
+  /** The selected store alone (its own calendar), or the whole again. */
+  view: Portfolio
+  /** Each store's own day series over the window. */
+  daily: Record<string, DailyPoint[]>
+}
+
+async function loadDash(period: Period, store: string): Promise<DashData> {
+  const all = await window.api.getPortfolio(queryOf(period, '__all__'))
+  const view = store === '__all__' ? all : await window.api.getPortfolio(queryOf(period, store))
+  const daily: Record<string, DailyPoint[]> = {}
+  if (store === '__all__') {
+    const series = await Promise.allSettled(all.stores.map(s => window.api.getDailyRange(s.id, all.range.from, all.range.to)))
+    all.stores.forEach((s, i) => { const r = series[i]; daily[s.id] = r.status === 'fulfilled' ? r.value : [] })
+  }
+  return { all, view, daily }
+}
 
 function fmt(n: number, dec = 0) {
   return n.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec })
 }
+const money = (n: number, dec = 0) => `${n < 0 ? '-' : ''}$${fmt(Math.abs(n), dec)}`
 
 function fmtY(v: number) {
   if (Math.abs(v) >= 1000) return `$${(v / 1000).toFixed(0)}k`
   return `$${v.toFixed(0)}`
 }
-
-function dateRange(period: Period): { from: string; to: string } {
-  const to = new Date()
-  to.setDate(to.getDate() - 1)
-  const from = new Date()
-  if (period === '7d') from.setDate(from.getDate() - 7)
-  else if (period === '30d') from.setDate(from.getDate() - 30)
-  else if (period === '90d') from.setDate(from.getDate() - 90)
-  else from.setFullYear(from.getFullYear() - 2)
-  const d = (x: Date) => x.toISOString().slice(0, 10)
-  return { from: d(from), to: d(to) }
-}
-
-function periodDays(p: Period) { return p === '7d' ? 7 : p === '30d' ? 30 : p === '90d' ? 90 : 730 }
 
 function KPI({ label, value, sub, color }: { label: string; value: string; sub?: string; color?: string }) {
   return (
@@ -51,36 +70,20 @@ function KPI({ label, value, sub, color }: { label: string; value: string; sub?:
 
 // ─── Charts ───────────────────────────────────────────────────────────────────
 
-function AllStoresChart({ tenants, dailyByTenant, period }: {
-  tenants: Tenant[]
-  dailyByTenant: Record<string, DailyPoint[]>
-  period: Period
+function AllStoresChart({ view, reading, daily, colors, label }: {
+  view: Portfolio; reading: PortfolioReading; daily: Record<string, DailyPoint[]>; colors: Record<string, string>; label: string
 }) {
-  const data = useMemo(() => {
-    const dateSet = new Set<string>()
-    Object.values(dailyByTenant).forEach(pts => pts.forEach(p => dateSet.add(p.date)))
-    const dates = Array.from(dateSet).sort()
-    return dates.map(date => {
-      const row: Record<string, any> = { date: date.slice(5) }
-      let total = 0
-      tenants.forEach(t => {
-        const pt = dailyByTenant[t.id]?.find(p => p.date === date)
-        const v = pt?.profit ?? 0
-        row[t.display_name] = v
-        total += v
-      })
-      row['Total'] = total
-      return row
-    })
-  }, [tenants, dailyByTenant])
+  const data = useMemo(() => view.daily.map(day => {
+    const row: Record<string, number | string> = { date: day.date.slice(5), Total: day.operatingProfit }
+    for (const s of reading.judged) row[s.name] = daily[s.id]?.find(p => p.date === day.date)?.profit ?? 0
+    return row
+  }), [view, reading, daily])
 
   if (!data.length) return null
 
   return (
     <div className="card" style={{ padding: '20px 20px 10px' }}>
-      <div style={{ fontWeight: 600, marginBottom: 16 }}>
-        Lucro Diário — {period === 'all' ? 'Histórico' : `Últimos ${period}`}
-      </div>
+      <div style={{ fontWeight: 600, marginBottom: 16 }}>Lucro diário — {label} ({view.rangeLabel})</div>
       <ResponsiveContainer width="100%" height={240}>
         <LineChart data={data} margin={{ left: 10, right: 10 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#1e1e2a" vertical={false} />
@@ -90,30 +93,14 @@ function AllStoresChart({ tenants, dailyByTenant, period }: {
           <Tooltip
             contentStyle={{ background: '#141417', border: '1px solid #222228', borderRadius: 8, fontSize: 12 }}
             labelStyle={{ color: '#666' }}
-            formatter={(v: number, name: string) => [`$${fmt(v, 2)}`, name]}
+            formatter={(v: number, name: string) => [money(v, 2), name]}
           />
           <Legend wrapperStyle={{ fontSize: 12, paddingTop: 12 }} />
-          {tenants.map((t, i) => (
-            <Line
-              key={t.id}
-              type="monotone"
-              dataKey={t.display_name}
-              stroke={STORE_COLORS[i % STORE_COLORS.length]}
-              strokeWidth={1.5}
-              dot={false}
-              activeDot={{ r: 3 }}
-            />
+          {reading.judged.map(s => (
+            <Line key={s.id} type="monotone" dataKey={s.name} stroke={colors[s.id]} strokeWidth={1.5} dot={false} activeDot={{ r: 3 }} />
           ))}
-          {tenants.length > 1 && (
-            <Line
-              type="monotone"
-              dataKey="Total"
-              stroke="#ffffff"
-              strokeWidth={2}
-              strokeDasharray="5 3"
-              dot={false}
-              activeDot={{ r: 3 }}
-            />
+          {reading.judged.length > 1 && (
+            <Line type="monotone" dataKey="Total" stroke="#ffffff" strokeWidth={2} strokeDasharray="5 3" dot={false} activeDot={{ r: 3 }} />
           )}
         </LineChart>
       </ResponsiveContainer>
@@ -121,21 +108,14 @@ function AllStoresChart({ tenants, dailyByTenant, period }: {
   )
 }
 
-function StoreChart({ daily, period, color = '#22c55e' }: {
-  daily: DailyPoint[]
-  period: Period
-  color?: string
-}) {
-  const data = daily.map(d => ({ date: d.date.slice(5), Lucro: d.profit }))
+function StoreChart({ view, color, label }: { view: Portfolio; color: string; label: string }) {
+  const data = view.daily.map(d => ({ date: d.date.slice(5), Lucro: d.operatingProfit }))
   if (!data.length) return null
-
   const gradId = `gProfit_${color.replace('#', '')}`
 
   return (
     <div className="card" style={{ padding: '20px 20px 10px' }}>
-      <div style={{ fontWeight: 600, marginBottom: 16 }}>
-        Lucro Diário — {period === 'all' ? 'Histórico' : `Últimos ${period}`}
-      </div>
+      <div style={{ fontWeight: 600, marginBottom: 16 }}>Lucro diário — {label} ({view.rangeLabel})</div>
       <ResponsiveContainer width="100%" height={220}>
         <AreaChart data={data} margin={{ left: 10, right: 10 }}>
           <defs>
@@ -151,7 +131,7 @@ function StoreChart({ daily, period, color = '#22c55e' }: {
           <Tooltip
             contentStyle={{ background: '#141417', border: '1px solid #222228', borderRadius: 8, fontSize: 12 }}
             labelStyle={{ color: '#666' }}
-            formatter={(v: number) => [`$${fmt(v, 2)}`, 'Lucro']}
+            formatter={(v: number) => [money(v, 2), 'Lucro']}
           />
           <Area type="monotone" dataKey="Lucro" stroke={color} strokeWidth={2} fill={`url(#${gradId})`} dot={false} activeDot={{ r: 3 }} />
         </AreaChart>
@@ -164,80 +144,26 @@ function StoreChart({ daily, period, color = '#22c55e' }: {
 
 export default function Dashboard() {
   const [period, setPeriod] = useState<Period>('30d')
+  const [activeTenant, setActiveTenant] = useState<string>('__all__')
+  const { data, at, error, busy, refresh } = useLive(`dash|${period}|${activeTenant}`, () => loadDash(period, activeTenant))
 
-  const getCached = (p: Period) => {
-    const c = _dashCache.get(p)
-    return c && Date.now() - c.ts < DASH_CACHE_MS ? c : null
-  }
-
-  const initCache = getCached('30d')
-
-  const [tenants, setTenants]               = useState<Tenant[]>(initCache?.tenants ?? [])
-  const [activeTenant, setActiveTenant]     = useState<string>('__all__')
-  const [stats, setStats]                   = useState<StoreStats[]>(initCache?.stats ?? [])
-  const [dailyByTenant, setDailyByTenant]   = useState<Record<string, DailyPoint[]>>(initCache?.dailyByTenant ?? {})
-  const [loading, setLoading]               = useState(!initCache)
-  const [refreshing, setRefreshing]         = useState(false)
-  const [lastUpdated, setLastUpdated]       = useState<string | null>(initCache ? new Date(initCache.ts).toLocaleTimeString('pt-BR') : null)
-
-  const load = useCallback(async (isRefresh = false) => {
-    if (!isRefresh) {
-      const c = getCached(period)
-      if (c) {
-        setTenants(c.tenants); setStats(c.stats); setDailyByTenant(c.dailyByTenant)
-        setLastUpdated(new Date(c.ts).toLocaleTimeString('pt-BR'))
-        setLoading(false)
-        return
-      }
-    }
-
-    if (isRefresh) { setRefreshing(true); _dashCache.clear(); await window.api.refreshCache() }
-    else setLoading(true)
-    try {
-      const ts = await window.api.getTenants()
-      setTenants(ts)
-
-      const { from, to } = dateRange(period)
-      const days = periodDays(period)
-
-      const [allStats, ...allDaily] = await Promise.all([
-        window.api.getAllStoresStats(from, to),
-        ...ts.map(t => window.api.getDailyData(t.id, days))
-      ])
-
-      const byTenant: Record<string, DailyPoint[]> = {}
-      ts.forEach((t, i) => { byTenant[t.id] = allDaily[i] as DailyPoint[] })
-
-      setStats(allStats as StoreStats[])
-      setDailyByTenant(byTenant)
-
-      _dashCache.set(period, { tenants: ts, stats: allStats as StoreStats[], dailyByTenant: byTenant, ts: Date.now() })
-      setLastUpdated(new Date().toLocaleTimeString('pt-BR'))
-    } finally {
-      setLoading(false)
-      setRefreshing(false)
-    }
-  }, [period])
-
-  useEffect(() => { load() }, [load])
-
-  const displayed = activeTenant === '__all__' ? stats : stats.filter(s => s.tenantId === activeTenant)
-  const activeStore = tenants.find(t => t.id === activeTenant)
-  const activeStoreIndex = tenants.findIndex(t => t.id === activeTenant)
-
-  const totals = displayed.reduce(
-    (acc, s) => ({
-      revenue: acc.revenue + s.revenue,
-      profit: acc.profit + s.profit,
-      orders: acc.orders + s.orders,
-      fbSpend: acc.fbSpend + s.fbSpend,
-      cogs: acc.cogs + s.cogs,
-      fees: acc.fees + s.fees
-    }),
-    { revenue: 0, profit: 0, orders: 0, fbSpend: 0, cogs: 0, fees: 0 }
+  // The tabs stay while another period or store loads (or fails to).
+  const lastStores = useRef<PortfolioStore[]>([])
+  if (data) lastStores.current = data.all.stores
+  const stores = data?.all.stores ?? lastStores.current
+  const colors = useMemo(
+    () => Object.fromEntries(stores.map((s, i) => [s.id, STORE_COLORS[i % STORE_COLORS.length]])),
+    [stores],
   )
-  const totalMargin = totals.revenue > 0 ? (totals.profit / totals.revenue) * 100 : 0
-  const roas = totals.fbSpend > 0 ? totals.revenue / totals.fbSpend : 0
+
+  const view = data?.view
+  const reading = view ? readPortfolio(view) : null
+  const T = reading?.totals
+  const profit = T && reading ? resultOf(T, reading.withCosts) : 0
+  const age = view ? freshestAge(view) : null
+  const roas = T ? channelRoas(T) : null
+  const channel = T ? adChannelOf(T) : null
+  const extras = T ? T.shipping + T.perOrderExtras : 0
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
@@ -249,91 +175,102 @@ export default function Dashboard() {
       }}>
         <div style={{ flex: 1 }} />
 
-        {/* Store selector */}
-        <div style={{ display: 'flex', gap: 6, WebkitAppRegion: 'no-drag' as never }}>
+        <div style={{ display: 'flex', gap: 6, WebkitAppRegion: 'no-drag' as never, flexWrap: 'wrap' }}>
           <TabBtn active={activeTenant === '__all__'} onClick={() => setActiveTenant('__all__')}>Todas</TabBtn>
-          {tenants.map((t, i) => (
-            <TabBtn
-              key={t.id}
-              active={activeTenant === t.id}
-              onClick={() => setActiveTenant(t.id)}
-              color={STORE_COLORS[i % STORE_COLORS.length]}
-            >
-              {t.display_name}
+          {stores.map(s => (
+            <TabBtn key={s.id} active={activeTenant === s.id} onClick={() => setActiveTenant(s.id)} color={colors[s.id]}>
+              {s.name}
             </TabBtn>
           ))}
         </div>
 
         <div style={{ width: 1, height: 20, background: 'var(--border)' }} />
 
-        {/* Period selector */}
         <div style={{ display: 'flex', gap: 4, WebkitAppRegion: 'no-drag' as never }}>
-          {(['7d', '30d', '90d', 'all'] as Period[]).map(p => (
-            <TabBtn key={p} active={period === p} onClick={() => setPeriod(p)}>
-              {p === 'all' ? 'Tudo' : p}
-            </TabBtn>
+          {(['7d', '30d', '90d', '12m'] as Period[]).map(p => (
+            <TabBtn key={p} active={period === p} onClick={() => setPeriod(p)}>{PERIOD_LABEL[p]}</TabBtn>
           ))}
         </div>
 
         <button
-          onClick={() => load(true)}
-          style={{ padding: '4px 12px', borderRadius: 6, background: 'var(--surface2)', color: 'var(--muted)', fontSize: 12, WebkitAppRegion: 'no-drag' as never }}
+          onClick={refresh}
+          disabled={busy}
+          title={error ? `Falha ao atualizar: ${error}` : ''}
+          style={{ padding: '4px 12px', borderRadius: 6, background: 'var(--surface2)', color: error ? 'var(--red)' : 'var(--muted)', fontSize: 12, WebkitAppRegion: 'no-drag' as never }}
         >
-          {refreshing ? '⟳ Atualizando...' : '⟳ Atualizar'}
+          {busy ? '⟳ Atualizando...' : '⟳ Atualizar'}
         </button>
       </div>
 
       {/* Body */}
       <div style={{ flex: 1, overflow: 'auto', padding: '20px' }}>
-        {loading ? (
+        {!data || !view || !reading || !T ? (
           <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '60%', gap: 12, flexDirection: 'column' }}>
-            <div className="spin" style={{ width: 36, height: 36 }} />
-            <span className="muted">Carregando dados...</span>
+            {error ? (
+              <>
+                <span style={{ color: 'var(--red)' }}>Não consegui buscar os números</span>
+                <span className="muted" style={{ fontSize: 12, whiteSpace: 'pre-wrap', textAlign: 'center', maxWidth: 520 }}>{error}</span>
+                <button onClick={refresh} style={{ padding: '6px 16px', borderRadius: 6, background: 'var(--surface2)', color: 'var(--muted)', fontSize: 12 }}>Tentar novamente</button>
+              </>
+            ) : (
+              <>
+                <div className="spin" style={{ width: 36, height: 36 }} />
+                <span className="muted">Carregando dados...</span>
+              </>
+            )}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-            {/* KPI row */}
+            {/* KPI row: these add up — Receita − Produto − Taxas − Frete e extras − Anúncios − fixos = Lucro */}
             <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-              <KPI label="Lucro Líquido" value={`$${fmt(totals.profit, 2)}`}
-                color={totals.profit >= 0 ? 'var(--green)' : 'var(--red)'}
-                sub={`${totalMargin.toFixed(1)}% margem`} />
-              <KPI label="Receita" value={`$${fmt(totals.revenue, 0)}`}
-                sub={`${totals.orders} pedidos`} />
-              <KPI label="FB Ads" value={`$${fmt(totals.fbSpend, 0)}`}
-                sub={`ROAS ${roas.toFixed(2)}x`} />
-              <KPI label="COGS" value={`$${fmt(totals.cogs, 0)}`}
-                sub={totals.orders > 0 ? `$${fmt(totals.cogs / totals.orders, 2)}/pedido` : undefined} />
-              <KPI label="Taxas Shopify" value={`$${fmt(totals.fees, 0)}`} />
+              <KPI label={reading.withCosts ? 'Lucro' : 'Receita − anúncios'} value={money(profit, 2)}
+                color={profit >= 0 ? 'var(--green)' : 'var(--red)'}
+                sub={reading.withCosts && T.margin !== null ? `${T.margin.toFixed(1)}% margem` : 'sem custos configurados'} />
+              <KPI label="Receita" value={money(T.revenue)} sub={`${T.orders} pedidos`} />
+              <KPI label="Produto" value={money(T.productCost)}
+                sub={T.orders > 0 ? `${money(T.productCost / T.orders, 2)}/pedido${T.unitSavings > 0 ? ` · já com −${money(T.unitSavings)} de desconto por volume` : ''}` : undefined} />
+              <KPI label="Taxas" value={money(T.fees)} sub="Shopify e pagamento" />
+              {Math.abs(extras) >= 0.005 && (
+                <KPI label="Frete e extras" value={money(extras)}
+                  sub={[T.shipping ? `frete ${money(T.shipping)}` : null, T.perOrderExtras ? `por pedido ${money(T.perOrderExtras)}` : null].filter(Boolean).join(' · ')} />
+              )}
+              <KPI label="Anúncios" value={money(T.adSpend)}
+                sub={`Meta ${money(T.metaSpend)}${T.shopSpend > 0 ? ` · Shop ${money(T.shopSpend)}` : ''} · ROAS ${roas !== null ? roas.toFixed(2) : '—'}x${channel === 'both' ? ' (Meta + Shop)' : channel === 'shop' ? ' (Shop)' : ''}`} />
             </div>
+            {(T.adjustments > 0 || T.fixedCosts > 0) && (
+              <div className="muted" style={{ fontSize: 12, marginTop: -8 }}>
+                {T.fixedCosts > 0 && <>Custos fixos {money(T.fixedCosts)} já descontados. </>}
+                {T.adjustments > 0 && <>Fora do lucro, como no celular: reembolsos e chargebacks {money(T.adjustments)} ({T.refundCount} reembolso{T.refundCount !== 1 ? 's' : ''}, {T.chargebackCount} chargeback{T.chargebackCount !== 1 ? 's' : ''}). Depois deles: {money(T.cashResult, 2)}.</>}
+              </div>
+            )}
+
+            {reading.excluded.length > 0 && (
+              <div style={{ fontSize: 12, color: 'var(--yellow)', background: '#1a1400', padding: '8px 12px', borderRadius: 6 }}>
+                ⚠ {reading.excluded.map(s => s.name).join(', ')} fora da soma: sem custos configurados no Opero.
+              </div>
+            )}
 
             {/* Store cards */}
-            {displayed.length > 1 && (
-              <div style={{ display: 'grid', gridTemplateColumns: `repeat(${displayed.length}, 1fr)`, gap: 14 }}>
-                {displayed.map((s, i) => (
-                  <StoreCard key={s.tenantId} stats={s} color={STORE_COLORS[i % STORE_COLORS.length]} />
+            {activeTenant === '__all__' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 14 }}>
+                {[...reading.judged, ...reading.excluded].map(s => (
+                  <StoreCard key={s.id} store={s} color={colors[s.id]} />
                 ))}
               </div>
             )}
-            {displayed.length === 1 && (
-              <StoreCard stats={displayed[0]} expanded color={STORE_COLORS[activeStoreIndex >= 0 ? activeStoreIndex % STORE_COLORS.length : 0]} />
+            {activeTenant !== '__all__' && view.stores[0] && (
+              <StoreCard store={view.stores[0]} expanded color={colors[activeTenant] ?? STORE_COLORS[0]} />
             )}
 
-            {/* Chart */}
-            {activeTenant === '__all__' ? (
-              <AllStoresChart tenants={tenants} dailyByTenant={dailyByTenant} period={period} />
-            ) : (
-              <StoreChart
-                daily={dailyByTenant[activeTenant] ?? []}
-                period={period}
-                color={STORE_COLORS[activeStoreIndex >= 0 ? activeStoreIndex % STORE_COLORS.length : 0]}
-              />
-            )}
+            {activeTenant === '__all__'
+              ? <AllStoresChart view={view} reading={reading} daily={data.daily} colors={colors} label={PERIOD_LABEL[period]} />
+              : <StoreChart view={view} color={colors[activeTenant] ?? STORE_COLORS[0]} label={PERIOD_LABEL[period]} />}
 
-            {lastUpdated && (
-              <div className="muted" style={{ fontSize: 11, textAlign: 'right', marginTop: -8 }}>
-                Última atualização: {lastUpdated}
-              </div>
-            )}
+            <div className="muted" style={{ fontSize: 11, textAlign: 'right', marginTop: -8 }}>
+              {view.rangeLabel}{activeTenant !== '__all__' && view.stores[0] ? ` no fuso de ${view.stores[0].name}` : ''}
+              {age ? ` · pedidos ${agoText(age.orders)} · anúncios ${agoText(age.ads)}` : ''}
+              {at ? ` · buscado às ${new Date(at).toLocaleTimeString('pt-BR')}` : ''}
+            </div>
           </div>
         )}
       </div>
@@ -350,7 +287,7 @@ function TabBtn({ children, active, onClick, color }: { children: React.ReactNod
         background: active ? 'var(--surface2)' : 'transparent',
         color: active ? (color ?? 'var(--text)') : 'var(--muted)',
         border: active ? `1px solid ${color ?? 'var(--border)'}` : '1px solid transparent',
-        transition: 'all 0.1s'
+        transition: 'all 0.1s', whiteSpace: 'nowrap'
       }}
     >
       {children}
@@ -358,19 +295,22 @@ function TabBtn({ children, active, onClick, color }: { children: React.ReactNod
   )
 }
 
-function StoreCard({ stats: s, expanded, color = '#22c55e' }: { stats: StoreStats; expanded?: boolean; color?: string }) {
+function StoreCard({ store: s, expanded, color = '#22c55e' }: { store: PortfolioStore; expanded?: boolean; color?: string }) {
+  const t = s.totals
+  const result = resultOf(t, s.configured)
   return (
     <div className="card" style={{ borderColor: `${color}22` }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-        <span style={{ fontWeight: 600, fontSize: 15, color }}>{s.displayName}</span>
-        <span style={{ fontSize: 11, color: 'var(--muted)' }}>{s.domain}</span>
+        <span style={{ fontWeight: 600, fontSize: 15, color }}>{s.name}</span>
+        {s.stale && <span style={{ fontSize: 11, color: 'var(--yellow)' }}>dados atrasados</span>}
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: expanded ? 'repeat(5,1fr)' : '1fr 1fr', gap: 12 }}>
-        <Metric label="Lucro" value={`${s.profit >= 0 ? '+' : ''}$${fmt(s.profit, 2)}`} color={s.profit >= 0 ? 'var(--green)' : 'var(--red)'} />
-        <Metric label="Receita" value={`$${fmt(s.revenue, 0)}`} />
-        <Metric label="Pedidos" value={String(s.orders)} />
-        <Metric label="FB Ads" value={`$${fmt(s.fbSpend, 0)}`} />
-        <Metric label="Margem" value={s.configured ? `${s.margin.toFixed(1)}%` : 'N/C'} />
+      <div style={{ display: 'grid', gridTemplateColumns: expanded ? 'repeat(6,1fr)' : '1fr 1fr', gap: 12 }}>
+        <Metric label={s.configured ? 'Lucro' : 'Receita − anúncios'} value={`${result >= 0 ? '+' : ''}${money(result, 2)}`} color={result >= 0 ? 'var(--green)' : 'var(--red)'} />
+        <Metric label="Receita" value={money(t.revenue)} />
+        <Metric label="Pedidos" value={String(t.orders)} />
+        <Metric label="Anúncios" value={money(t.adSpend)} />
+        <Metric label="Margem" value={s.configured && t.margin !== null ? `${t.margin.toFixed(1)}%` : 'N/C'} />
+        {expanded && <Metric label="Produto" value={money(t.productCost)} />}
       </div>
       {!s.configured && (
         <div style={{ marginTop: 10, fontSize: 11, color: 'var(--yellow)', background: '#1a1400', padding: '6px 10px', borderRadius: 6 }}>

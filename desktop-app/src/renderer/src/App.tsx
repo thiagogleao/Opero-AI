@@ -57,7 +57,9 @@ export default function App() {
   useEffect(() => {
     const onHash = () => setRoute(getRoute())
     window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
+    // The tray menu changes the tab without reloading the page (main/index.ts).
+    const off = window.api.onNavigate(route => { window.location.hash = route })
+    return () => { window.removeEventListener('hashchange', onHash); off() }
   }, [])
 
   if (route === 'briefing') {
