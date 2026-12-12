@@ -239,6 +239,23 @@ export function estimateBalance(
   return { value, added, paid, straddling, charged, truncated }
 }
 
+/**
+ * How far back a pushed bank's movements go, for the paid-not-landed check:
+ * the reading's own `txFrom`, else that of the bank's latest reading that had
+ * one when the balance is the same (to the cent) — nothing landed in between.
+ * null when neither holds. Pure, for tests.
+ */
+export function bankWindow(
+  reading: { amount: number | null; detail: unknown } | null,
+  lastWindowed: { amount: number; txFrom: string } | null,
+): string | null {
+  if (!reading || reading.amount === null) return null
+  const own = (reading.detail as { txFrom?: unknown } | null)?.txFrom
+  if (typeof own === 'string') return own
+  if (lastWindowed && Math.round(lastWindowed.amount * 100) === Math.round(reading.amount * 100)) return lastWindowed.txFrom
+  return null
+}
+
 /** A Meta charge on the Balance card, in USD. */
 export interface MetaChargeUsd { id: string; at: string; amountUsd: number }
 
@@ -341,6 +358,19 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
         AND (status IS NULL OR lower(status) NOT IN ('canceled', 'cancelled', 'returned', 'failed', 'declined', 'reverted'))`,
     [bankKeys])).map(r => ({ accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), text: r.text })) : []
 
+  // Per pushed bank, its latest good reading that said how far back its movements go (see landPaidPayouts)
+  const pushedIds = lines.filter(l => l.kind === 'pushed').map(l => l.id)
+  const windowed = new Map<number, { amount: number; txFrom: string }>()
+  if (pushedIds.length) {
+    const rows = await query<{ line_id: number; amount: string; tx_from: string }>(
+      `SELECT DISTINCT ON (line_id) line_id, amount::text, detail->>'txFrom' AS tx_from
+         FROM finance_readings
+        WHERE line_id = ANY($1) AND error IS NULL AND amount IS NOT NULL AND detail ? 'txFrom'
+          AND read_at > now() - interval '10 days'
+        ORDER BY line_id, read_at DESC, id DESC`, [pushedIds])
+    for (const r of rows) windowed.set(r.line_id, { amount: Number(r.amount), txFrom: r.tx_from })
+  }
+
   // Supplier payments out of the PC-pushed banks (as the categorizer classes them, which the owner can
   // correct on Gastos), for the ones no statement shows yet (supplierPaid.ts). USD only: that is what
   // the bank readings count (Revolut's other-currency pockets are left out of them).
@@ -430,7 +460,7 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
         })
       }
     }
-    landPaidPayouts(lines.filter(x => x.operation_id === op.id), out, readings, deposits)
+    landPaidPayouts(lines.filter(x => x.operation_id === op.id), out, readings, deposits, windowed)
     await lowerSupplierDebt(lines.filter(x => x.operation_id === op.id), out, readings, debits, supplier)
     raw.push({ ...op, lines: out })
   }
@@ -446,18 +476,22 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
  * Adds to each Shopify line of a box the payouts already PAID that its banks
  * (PC-pushed lines) do not show yet (see landing.ts). Boxes without a pushed
  * bank (MOKOO's Shopify Balance has its own estimate) are left alone.
+ *
+ * A bank reading that does not say how far back its movements go borrows the
+ * window of that bank's latest reading that did, when both show the same
+ * balance: nothing landed in between, so no deposit can be missing.
  */
 function landPaidPayouts(
   boxLines: LineRow[], out: RawLine[],
   readings: Map<number, { good: Reading | null; last: Reading | null }>, deposits: Deposit[],
+  windowed: Map<number, { amount: number; txFrom: string }> = new Map(),
 ): void {
   const banks = boxLines.filter(l => l.kind === 'pushed')
   const shops = out.filter(l => l.kind === 'shopify_payments' && l.value !== null)
   if (!banks.length || !shops.length) return
   const bankReadings = banks.map(l => {
     const g = readings.get(l.id)?.good
-    const txFrom = g && g.amount !== null ? (g.detail as { txFrom?: unknown } | null)?.txFrom : null
-    return { key: l.key, at: g?.at ?? '', txFrom: typeof txFrom === 'string' ? txFrom : null }
+    return { key: l.key, at: g?.at ?? '', txFrom: bankWindow(g ? { amount: g.amount, detail: g.detail } : null, windowed.get(l.id) ?? null) }
   })
   const keys = new Set(banks.map(l => l.key))
   const res = paidNotLanded({

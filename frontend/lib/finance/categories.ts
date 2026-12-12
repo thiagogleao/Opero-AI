@@ -355,6 +355,17 @@ export function leftSource(status: string | null | undefined): boolean {
 }
 
 /**
+ * Money already out of the source balance the Finanças counts. Revolut takes
+ * an outgoing transfer off the balance while it is still `pending` (seen
+ * 11/12: 10,677.50 after two pending $500 transfers), so for Revolut a
+ * pending transfer has left too; elsewhere only a settled one has.
+ */
+export function leftSourceBalance(source: string, status: string | null | undefined): boolean {
+  if (leftSource(status)) return true
+  return source === 'revolut' && /^pending$/i.test((status ?? '').trim())
+}
+
+/**
  * A row that moved money (not a declined, cancelled, reversed or returned
  * attempt, nor a card hold). extId is optional: callers that have it also drop
  * Relay card holds stored before the push stopped sending them.

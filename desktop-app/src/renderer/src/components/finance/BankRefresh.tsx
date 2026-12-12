@@ -34,11 +34,22 @@ export function useBankRefresh() {
 const failed = (err: unknown): BankPushResult => ({ ok: false, code: 1, readings: [], notes: [], error: errText(err), at: new Date().toISOString() })
 
 /**
+ * The main process gives up on Relay after 4 minutes (+ the push). A read still
+ * "running" well past that never answered (an app whose main process is older
+ * than this screen, after a code reload): the screen stops waiting and says to
+ * close and reopen the app (a click would only join that same hung run).
+ */
+export const RELAY_STALE_MS = 8 * 60_000
+const relayStale = (p: Phase, now: number) => p.state === 'running' && now - p.since > RELAY_STALE_MS
+
+/**
  * Read the PC's banks and send them; the open screen re-reads the server after
  * each part. Resolves when Revolut/Airwallex are in (Relay keeps going); a
  * click while Relay is still running does not start a second read.
  */
 export async function refreshBanks(): Promise<void> {
+  // a stale read stays as it is: the main process would only hand this click the same hung run,
+  // so the screen keeps saying to reopen the app (that resets this state) instead of counting again
   if (relay.state !== 'running') {
     relay = { state: 'running', since: Date.now() }
     emit()
@@ -73,6 +84,9 @@ export function pcText(p: Phase): { text: string; bad: boolean } | null {
 
 export function relayText(p: Phase, now = Date.now()): { text: string; bad: boolean } | null {
   if (p.state === 'idle') return null
+  if (relayStale(p, now)) {
+    return { text: 'Relay não respondeu: feche e abra o app, depois clique em Atualizar de novo', bad: true }
+  }
   if (p.state === 'running') {
     const s = Math.max(0, Math.round((now - p.since) / 1000))
     return { text: `Relay: lendo pelo conector do Claude… ${s < 60 ? `${s}s` : `${Math.floor(s / 60)}min ${s % 60}s`}`, bad: false }

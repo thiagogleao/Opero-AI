@@ -79,15 +79,34 @@ async function adAccountSources(): Promise<AdAccountSource[]> {
 
 type GraphAccount = { name?: string; currency?: string; balance?: string; account_status?: number }
 
-/** One signed Graph GET with the source's token. Errors keep only the code (messages can echo the token). */
+/**
+ * Meta refused the signature: the token was issued by another Meta app than
+ * the one whose secret signed it (a store can hold tokens of two apps, one per
+ * ad account, but has one app id). Pure, for tests.
+ */
+export function badProof(error: { code?: number; message?: string } | undefined): boolean {
+  return !!error && error.code === 100 && /appsecret_proof/i.test(error.message ?? '')
+}
+
+/**
+ * One signed Graph GET with the source's token. When Meta says the signature
+ * does not fit the token, the same read-only GET is sent once unsigned (Meta
+ * takes it unless the token's app requires the proof). Errors keep only the
+ * code (messages can echo the token).
+ */
 async function graphGet<T>(src: AdAccountSource, path: string, params: Record<string, string>): Promise<{ ok: true; body: T } | { ok: false; reason: string }> {
-  const url = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/${path}`)
-  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
   const secret = signingSecret(src.appId, src.appSecret, process.env.FACEBOOK_APP_ID, process.env.FACEBOOK_APP_SECRET)
-  if (secret) url.searchParams.set('appsecret_proof', crypto.createHmac('sha256', secret).update(src.token).digest('hex'))
-  try {
+  const once = async (sign: boolean) => {
+    const url = new URL(`https://graph.facebook.com/${GRAPH_VERSION}/${path}`)
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
+    if (sign && secret) url.searchParams.set('appsecret_proof', crypto.createHmac('sha256', secret).update(src.token).digest('hex'))
     const res = await fetch(url, { headers: { Authorization: `Bearer ${src.token}` }, signal: AbortSignal.timeout(20_000), cache: 'no-store' })
     const body = await res.json().catch(() => ({})) as T & { error?: { code?: number; message?: string } }
+    return { res, body }
+  }
+  try {
+    let { res, body } = await once(true)
+    if (secret && badProof(body.error)) ({ res, body } = await once(false))
     if (!res.ok || body.error) return { ok: false, reason: `Meta recusou (código ${body.error?.code ?? res.status})` }
     return { ok: true, body }
   } catch {

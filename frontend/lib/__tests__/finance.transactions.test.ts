@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CAT, builtinClassify, categoryGroup, classifyOne, conversionKey, conversionLoss, counterpartyLabel, countable,
-  isTransferMark, leftSource, matchTransfers, operationFromAccountKey, pairWithdrawals, parseTxInput, pendingTransfers,
+  isTransferMark, leftSource, leftSourceBalance, matchTransfers, operationFromAccountKey, pairWithdrawals, parseTxInput, pendingTransfers,
   type CategoryRule, type ClassifiableTx, type IncomingTransfer, type OutgoingTransfer, type TransferLeg,
 } from '../finance/categories'
 
@@ -195,6 +195,14 @@ describe('money in transit', () => {
     expect(leftSource(null)).toBe(true)
     expect(leftSource('pending')).toBe(false)
     expect(leftSource('processing')).toBe(false)
+  })
+
+  it('a pending Revolut transfer is already off the Revolut balance; a pending Relay one is not', () => {
+    expect(leftSourceBalance('revolut', 'pending')).toBe(true)
+    expect(leftSourceBalance('revolut', 'completed')).toBe(true)
+    expect(leftSourceBalance('revolut', 'declined')).toBe(false)
+    expect(leftSourceBalance('relay', 'pending')).toBe(false)
+    expect(leftSourceBalance('relay', 'settled')).toBe(true)
   })
 })
 

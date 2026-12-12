@@ -3,7 +3,7 @@ import { todayInTz } from '../engine/dates'
 import { usdRate } from '../sync/fx'
 import {
   ACCOUNT_RULE_KINDS, CAT, TRANSIT_ARRIVAL_DAYS, TRANSIT_LOOKBACK_DAYS, TX_KINDS, categoryGroup, classifyOne, conversionKey, conversionLoss, counterpartyLabel, countable,
-  isTransferMark, leftSource, matchAccountRule, matchTransfers, operationFromAccountKey, pairWithdrawals,
+  isTransferMark, leftSourceBalance, matchAccountRule, matchTransfers, operationFromAccountKey, pairWithdrawals,
   parseTxInput, pendingTransfers,
   type CategoryRule, type ClassifiableTx, type ConversionLeg, type IncomingTransfer, type OutgoingTransfer,
   type TransferLeg, type TxInput, type TxKind,
@@ -401,7 +401,7 @@ export async function categorizeTransaction(body: Record<string, unknown>): Prom
 
 /**
  * Transfers from the shared accounts (Relay, EPOCH's Revolut) to the owner's
- * Wise or Airwallex, and from Wise to Airwallex, that already left (settled)
+ * Wise or Airwallex, and from Wise to Airwallex, that already left the source balance (settled; at Revolut, pending too)
  * in the last 10 days and have no matching arrival yet. ACH takes 1–3
  * business days; without this the total dips while the money is on the road.
  */
@@ -418,7 +418,7 @@ export async function inTransit(now: Date = new Date()): Promise<InTransit> {
     const r = outRows.get(o.id)!
     return countable({ source: r.source, status: r.status, rawCategory: r.raw_category, extId: r.ext_id })
   })
-  const leftIds = new Set(all.filter(o => leftSource(outRows.get(o.id)!.status)).map(o => o.id))
+  const leftIds = new Set(all.filter(o => { const r = outRows.get(o.id)!; return leftSourceBalance(r.source, r.status) }).map(o => o.id))
   const items: InTransitItem[] = pendingTransfers(all, ins, now).filter(o => leftIds.has(o.id)).map(o => ({
     source: o.source, extId: o.extId, occurredAt: o.occurredAt, amountUsd: round2(o.amountUsd),
     fromOperation: o.fromOperation, toOperation: o.toOperation, counterparty: o.counterparty, description: o.description,

@@ -6,7 +6,7 @@ vi.mock('../finance/meta', () => ({ metaOwed: vi.fn() }))
 vi.mock('../finance/supplier', () => ({ latestDueByTenant: vi.fn(), supplierPaymentsSince: vi.fn() }))
 vi.mock('../finance/transactions', () => ({ inTransit: vi.fn() }))
 
-import { closeDayIfDue, computeOperations, computeTotals, estimateBalance, freshness, instantOrNow, type RawLine, type RawOperation } from '../finance/core'
+import { bankWindow, closeDayIfDue, computeOperations, computeTotals, estimateBalance, freshness, instantOrNow, type RawLine, type RawOperation } from '../finance/core'
 import { query } from '../db'
 import { metaOwed } from '../finance/meta'
 
@@ -188,5 +188,22 @@ describe('instantOrNow', () => {
     expect(() => instantOrNow('2026-12-11T16:00:00Z', NOW)).toThrow('futuro')
     expect(instantOrNow('2026-12-11T14:00:00Z', NOW)).toBe('2026-12-11T14:00:00.000Z')
     expect(instantOrNow(undefined, NOW)).toBe(NOW.toISOString())
+  })
+})
+
+describe('bankWindow (how far back a pushed bank reading covers its movements)', () => {
+  it("uses the reading's own window", () => {
+    expect(bankWindow({ amount: 100, detail: { txFrom: '2026-12-08' } }, { amount: 100, txFrom: '2026-12-01' })).toBe('2026-12-08')
+  })
+  it('borrows the last window when the balance did not move', () => {
+    expect(bankWindow({ amount: 1384.57, detail: { current: 1384.57 } }, { amount: 1384.57, txFrom: '2026-12-01' })).toBe('2026-12-01')
+  })
+  it('does not borrow when the balance moved (a deposit may be missing)', () => {
+    expect(bankWindow({ amount: 1484.57, detail: null }, { amount: 1384.57, txFrom: '2026-12-01' })).toBeNull()
+  })
+  it('nothing to go on', () => {
+    expect(bankWindow({ amount: 10, detail: null }, null)).toBeNull()
+    expect(bankWindow(null, { amount: 10, txFrom: '2026-12-01' })).toBeNull()
+    expect(bankWindow({ amount: null, detail: { txFrom: '2026-12-01' } }, null)).toBeNull()
   })
 })

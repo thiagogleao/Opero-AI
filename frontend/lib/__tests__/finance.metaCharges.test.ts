@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseBillingCharges } from '../finance/meta'
+import { badProof, parseBillingCharges } from '../finance/meta'
 
 const charge = (time: string, extra: unknown) => ({ event_type: 'ad_account_billing_charge', event_time: time, extra_data: typeof extra === 'string' ? extra : JSON.stringify(extra) })
 
@@ -30,5 +30,14 @@ describe('parseBillingCharges (Meta activity log)', () => {
   })
   it('a charge without a transaction id still gets a stable id', () => {
     expect(parseBillingCharges('act_1', [charge('2026-12-10T00:00:00+0000', { currency: 'USD', new_value: 100 })])[0].id).toBe('act_1@2026-12-10T00:00:00+0000')
+  })
+})
+
+describe('badProof (a token of another Meta app than the signing secret)', () => {
+  it('only the signature error retries unsigned', () => {
+    expect(badProof({ code: 100, message: 'Invalid appsecret_proof provided in the API argument' })).toBe(true)
+    expect(badProof({ code: 100, message: 'Unsupported get request. Object with ID does not exist' })).toBe(false)
+    expect(badProof({ code: 190, message: 'Error validating access token' })).toBe(false)
+    expect(badProof(undefined)).toBe(false)
   })
 })
