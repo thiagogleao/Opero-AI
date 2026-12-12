@@ -348,6 +348,9 @@ const BASE = `
     created_at   TIMESTAMPTZ DEFAULT NOW(),
     last_used_at TIMESTAMPTZ
   );
+  -- Whose phone this is: NULL = the owner (every store), else the Opero
+  -- account (tenants.user_id) of a partner link: that account's stores only.
+  ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS viewer_user_id TEXT;
 
   -- Orders delivered by the Shopify webhook, for the live feed and the push.
   CREATE TABLE IF NOT EXISTS live_orders (
@@ -640,6 +643,23 @@ const BASE = `
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK (ext_id IS NOT NULL OR account_key IS NOT NULL OR card_id IS NOT NULL OR match IS NOT NULL)
   );
+  -- Partner phone links (/api/mobile/unlock?p=…): one per person, each
+  -- revocable on its own, opening /m with the stores of one Opero account
+  -- (user_id = tenants.user_id). Only sha256(token) is kept; the link itself is
+  -- written once by scripts/partner_links.mjs to a gitignored file.
+  CREATE TABLE IF NOT EXISTS mobile_partner_links (
+    id           SERIAL PRIMARY KEY,
+    user_id      TEXT NOT NULL,
+    label        TEXT NOT NULL,
+    token_hash   TEXT NOT NULL UNIQUE,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at   TIMESTAMPTZ,
+    last_used_at TIMESTAMPTZ
+  );
+  -- The partner link a phone subscribed under (NULL for the owner's phones):
+  -- a partner phone is sent to only while its link is not revoked, and
+  -- partner_links.mjs revoke deletes that link's subscriptions.
+  ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS partner_link_id INTEGER;
 `
 
 // ─── v2: sync rebuild ─────────────────────────────────────────────────────────

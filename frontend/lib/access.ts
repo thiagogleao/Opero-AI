@@ -19,7 +19,10 @@ import { hasMobileSession } from './mobileAuth'
 
 export type Viewer =
   | { kind: 'owner' }
-  | { kind: 'partner'; userId: string }
+  /** linkId: the phone partner link (mobile_partner_links.id) this viewer
+   *  came in through, set only on the phone (lib/mobileViewer): push
+   *  subscriptions are bound to it, so revoking the link silences the phone. */
+  | { kind: 'partner'; userId: string; linkId?: number }
 
 export interface StoreRef {
   id: string
@@ -106,6 +109,7 @@ export async function listStores(viewer: Viewer, opts: { includeArchived?: boole
         `SELECT t.id, t.shop_name, t.shopify_domain, t.timezone, (t.archived_at IS NOT NULL) AS archived, t.user_id
            FROM tenants t
           WHERE (t.user_id = $1 OR (t.user_id IS NULL AND t.id = $1))
+            AND t.shopify_domain IS NOT NULL
           ORDER BY t.created_at`,
         [viewer.userId])
   // Labels are computed over every store the viewer can see, archived

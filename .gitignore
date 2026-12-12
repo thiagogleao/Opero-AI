@@ -40,3 +40,5 @@ scripts/account_charges_seed.sql
 # Relay: cartão já lido de cada movimento (memória do finance_push.mjs no PC). Nunca commitar.
 relay_card_ids.json
 relay_card_ids.json.tmp
+# Links de sócio do celular (/api/mobile/unlock?p=…): cada linha abre as lojas de uma conta. Nunca commitar.
+links-socios.md

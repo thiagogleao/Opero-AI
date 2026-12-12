@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { isValidToken, makeSessionCookie, rateLimited, MOBILE_COOKIE } from '@/lib/mobileAuth'
 import { clientIp, unlockTarget } from '@/lib/integrations/request'
+import {
+  hashPartnerToken, isPartnerTokenShape, lookupPartnerLink, PARTNER_COOKIE, touchPartnerLink,
+} from '@/lib/partnerLinks'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -40,6 +43,9 @@ export async function GET(req: NextRequest) {
     return new NextResponse('Too many attempts', { status: 429 })
   }
 
+  const sp = req.nextUrl.searchParams
+  if (!sp.has('k') && sp.has('p')) return partnerUnlock(req, sp.get('p'))
+
   if (!isValidToken(req.nextUrl.searchParams.get('k'))) {
     // Same response as any unknown path — don't confirm the route exists.
     return new NextResponse('Not found', { status: 404 })
@@ -63,9 +69,42 @@ export async function GET(req: NextRequest) {
   return res
 }
 
-/** Sign this device out. */
+/**
+ * Partner link: /api/mobile/unlock?p=<token> (lib/partnerLinks).
+ *
+ * A link on file and not revoked sets the opero_p cookie (the raw token: the
+ * table only has its hash) and lands on /m, ALWAYS: `to` is ignored, a partner
+ * never gets the desktop through here. Anything else is the plain 404. An
+ * owner cookie already on the device is left alone (the owner wins on /m).
+ */
+async function partnerUnlock(req: NextRequest, token: string | null): Promise<NextResponse> {
+  if (!isPartnerTokenShape(token)) return new NextResponse('Not found', { status: 404 })
+  let link
+  try {
+    link = await lookupPartnerLink(hashPartnerToken(token))
+  } catch (err) {
+    console.error('[unlock] partner link lookup failed:', (err as Error).message)
+    return new NextResponse('Unavailable', { status: 503 })
+  }
+  if (!link || link.revoked) return new NextResponse('Not found', { status: 404 })
+  await touchPartnerLink(link.id)
+
+  const res = NextResponse.redirect(new URL('/m', appOrigin(req)))
+  res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate')
+  res.cookies.set(PARTNER_COOKIE, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 365,
+  })
+  return res
+}
+
+/** Sign this device out: the owner's cookie and a partner link's alike. */
 export async function DELETE() {
   const res = NextResponse.json({ ok: true })
   res.cookies.set(MOBILE_COOKIE, '', { httpOnly: true, path: '/', maxAge: 0 })
+  res.cookies.set(PARTNER_COOKIE, '', { httpOnly: true, path: '/', maxAge: 0 })
   return res
 }

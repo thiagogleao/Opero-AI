@@ -1,5 +1,5 @@
-import { hasMobileSession } from '@/lib/mobileAuth'
-import { listStores, type StoreRef } from '@/lib/access'
+import { mobileViewer, partnerAccountName } from '@/lib/mobileViewer'
+import { listStores, type StoreRef, type Viewer } from '@/lib/access'
 import { toOption } from '@/lib/views/mobile'
 import { REFERENCE_TZ } from '@/lib/engine/dates'
 import { loadSharedPairs, SHARED_LOOKBACK_DAYS } from '@/components/portfolio/data'
@@ -8,20 +8,26 @@ import { loadFirstOrderDates } from '@/lib/views/portfolio'
 import { viewerStoresOf } from '@/lib/views/periodFacts'
 import MobileApp from './MobileApp'
 import type { SharedAds } from './_lib/sharedAds'
+import type { PhoneViewer } from './_lib/phoneViewer'
 import s from './m.module.css'
 
 // Auth is per request (cookie): never cached or prerendered.
 export const dynamic = 'force-dynamic'
 
 /**
- * /m — Opero Mobile, the owner's phone. The page only checks the session and
+ * /m — Opero Mobile, the owner's phone, or a partner link's (lib/mobileViewer:
+ * that account's stores only). The page only checks the session and
  * hands the client the store list (so the chips draw at once); the numbers
  * come from GET /api/mobile, polled by the client, because the selection
  * lives on the phone (URL + localStorage) and the server cannot know it.
  */
 export default async function MobilePage() {
-  if (!(await hasMobileSession())) return <Denied />
-  const all = await listStores({ kind: 'owner' }, { includeArchived: true })
+  const viewer = await mobileViewer()
+  if (!viewer) return <Denied />
+  const [all, phoneViewer] = await Promise.all([
+    listStores(viewer, { includeArchived: true }),
+    phoneViewerOf(viewer),
+  ])
   const active = all.filter(x => !x.archived)
   // The store facts the period rules resolve with (archive instants, first
   // dates): the phone labels a pick while it loads and schedules its turns
@@ -34,8 +40,16 @@ export default async function MobilePage() {
       facts={facts}
       // Not awaited: the chips draw at once and the pairing arrives after.
       sharedAds={loadSharedAds(active)}
+      viewer={phoneViewer}
     />
   )
+}
+
+/** What the client is told about the viewer: never a user or store id. */
+async function phoneViewerOf(viewer: Viewer): Promise<PhoneViewer> {
+  return viewer.kind === 'owner'
+    ? { kind: 'owner' }
+    : { kind: 'partner', accountName: await partnerAccountName(viewer.userId) }
 }
 
 /**
@@ -61,7 +75,7 @@ async function loadSharedAds(active: StoreRef[]): Promise<SharedAds> {
 
 /**
  * Anyone without the session cookie. Says nothing about what this is or which
- * stores exist: the only way in is the magic link, which the owner has.
+ * stores exist: the only way in is the owner's magic link or a partner link.
  */
 function Denied() {
   return (

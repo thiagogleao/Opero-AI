@@ -1,4 +1,5 @@
-import { mobileAuthOk, unauthorized } from '@/lib/mobileAuth'
+import { unauthorized } from '@/lib/mobileAuth'
+import { mobileViewer } from '@/lib/mobileViewer'
 import { listStores } from '@/lib/access'
 import { loadSharedInWindow } from '@/components/portfolio/data'
 import type { SharedAdAccount } from '@/lib/attributionModels'
@@ -29,10 +30,11 @@ function rangeOf(from: string | null, to: string | null): { from: string; to: st
  *
  * Answers { window, base }: the pairs that store is in, with their order
  * counts; null for a side that was not asked or whose read failed.
- * Owner only, like /api/mobile.
+ * The viewer's stores only, like /api/mobile.
  */
 export async function GET(req: Request) {
-  if (!(await mobileAuthOk(req))) return unauthorized()
+  const viewer = await mobileViewer(req)
+  if (!viewer) return unauthorized()
   const sp = new URL(req.url).searchParams
   const id = (sp.get('store') ?? '').trim()
   const win = rangeOf(sp.get('from'), sp.get('to'))
@@ -40,7 +42,7 @@ export async function GET(req: Request) {
   const base = rangeOf(sp.get('cfrom'), sp.get('cto'))
 
   try {
-    const visible = await listStores({ kind: 'owner' }, { includeArchived: true })
+    const visible = await listStores(viewer, { includeArchived: true })
     const store = visible.find(s => s.id === id)
     if (!store) return Response.json({ error: 'Loja não encontrada' }, { status: 404 })
     // The viewer's active stores, plus the store itself when archived (as the desktop).

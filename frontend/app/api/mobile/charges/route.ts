@@ -1,9 +1,10 @@
-import { mobileAuthOk, unauthorized } from '@/lib/mobileAuth'
+import { unauthorized } from '@/lib/mobileAuth'
+import { mobileViewer } from '@/lib/mobileViewer'
 import { listStores } from '@/lib/access'
 import { viewerStoresOf } from '@/lib/views/periodFacts'
 import { echoOf, parseMobilePeriod, selectStores, StoreSelectionError } from '@/lib/views/mobile'
 import { detailWindow } from '@/lib/views/mobileDetail'
-import { loadAccountCash } from '@/lib/views/accountCash'
+import { ACCOUNT_CHARGES_PARTNER_VISIBLE, loadAccountCash } from '@/lib/views/accountCash'
 import type { MobileChargesResponse } from '@/app/m/_lib/charges'
 
 export const runtime = 'nodejs'
@@ -24,10 +25,14 @@ export const dynamic = 'force-dynamic'
  * Fetched by the card under the number band when the selection changes or an
  * Atualizar finishes, never by the 45 s poll.
  *
- * Owner only, like /api/mobile: the lists carry bank rows of every account.
+ * Owner only while ACCOUNT_CHARGES_PARTNER_VISIBLE is off: the lists carry
+ * bank rows, and a partner link gets the plain 404 (the card is not drawn for
+ * it). With the flag on, a partner would get its own account only.
  */
 export async function GET(req: Request) {
-  if (!(await mobileAuthOk(req))) return unauthorized()
+  const viewer = await mobileViewer(req)
+  if (!viewer) return unauthorized()
+  if (viewer.kind === 'partner' && !ACCOUNT_CHARGES_PARTNER_VISIBLE) return unauthorized()
 
   const sp = new URL(req.url).searchParams
   const parsed = parseMobilePeriod(sp)
@@ -35,7 +40,7 @@ export async function GET(req: Request) {
 
   try {
     const now = new Date() // clock-ok: the request instant the window and the account result use
-    const visible = await listStores({ kind: 'owner' }, { includeArchived: true })
+    const visible = await listStores(viewer, { includeArchived: true })
     const { key, stores } = selectStores(sp.get('store'), visible)
     const v = parsed.value
     const w = detailWindow(
@@ -44,7 +49,7 @@ export async function GET(req: Request) {
     )
     // An archived store is consultation only: its account's live stores are
     // not what is on screen, so no account figure is drawn under it.
-    const view = w.consultOnly ? null : await loadAccountCash({ kind: 'owner' }, stores, w.range, now)
+    const view = w.consultOnly ? null : await loadAccountCash(viewer, stores, w.range, now)
     const body: MobileChargesResponse = {
       request: echoOf(key, v),
       generatedAt: now.toISOString(),

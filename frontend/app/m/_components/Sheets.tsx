@@ -12,8 +12,9 @@ import { checkPickedDates, MENU, pickerDates, normaliseDates, presetInfo, preset
 import type { AlertConfig, AlertsGetResponse, AlertsTestResponse } from '@/lib/alerts'
 import type { MobileStoreOption } from '@/lib/views/mobile'
 
-import { alertDeliveryText, alertRowTitle, pushBlockedText } from '../_lib/labels'
+import { alertDeliveryText, alertRowTitle } from '../_lib/labels'
 import type { usePush } from '../_lib/usePush'
+import { alertsBlockedText, alertsEntryLabel, alertsLede, devicesText, phoneCan, pushStatusText, type PhoneViewer } from '../_lib/phoneViewer'
 import { Sheet, SoundIcon, Switch } from './Sheet'
 import s from '../sheet.module.css'
 
@@ -100,8 +101,10 @@ function PushStatusChip({ status }: { status: ReturnType<typeof usePush>['status
   return <Chip tone="warn" icon="alert">Indisponível</Chip>
 }
 
-export function SettingsSheet({ push, soundOn, onSound, archived, onOpenStore, onAlerts, onClose }: {
+export function SettingsSheet({ push, viewer, soundOn, onSound, archived, onOpenStore, onAlerts, onClose }: {
   push: ReturnType<typeof usePush>
+  /** A partner link: its account's notifications, no push test (owner only on the server). */
+  viewer: PhoneViewer
   soundOn: boolean
   onSound: (on: boolean) => void
   archived: MobileStoreOption[]
@@ -116,6 +119,10 @@ export function SettingsSheet({ push, soundOn, onSound, archived, onOpenStore, o
     setLeaving(true)
     setLeaveError(null)
     try {
+      // Leaving also stops this phone's notifications: its subscription is
+      // removed while the session can still name it (after the DELETE below
+      // /api/push/subscribe no longer knows this phone). Best effort.
+      if (push.status === 'inscrito') await push.disable()
       const res = await fetch('/api/mobile/unlock', { method: 'DELETE', credentials: 'same-origin' })
       if (!res.ok) throw new Error(`O servidor respondeu ${res.status}`)
       window.location.reload()
@@ -132,15 +139,15 @@ export function SettingsSheet({ push, soundOn, onSound, archived, onOpenStore, o
         <div className={s.box}>
           <div className={s.status}><Icon name="bell" size={16} /> <span style={{ flex: 1 }}>Neste aparelho</span><PushStatusChip status={push.status} /></div>
           <p className={s.statusText}>
-            {PUSH_TEXT[push.status]}
-            {push.devices !== null && push.status !== 'verificando' && push.status !== 'sem_chave' && ` ${push.devices === 0 ? 'Nenhum aparelho inscrito no servidor: nada chega a lugar nenhum.' : `${push.devices} ${push.devices === 1 ? 'aparelho inscrito' : 'aparelhos inscritos'} no total.`}`}
+            {pushStatusText(viewer, push.status, PUSH_TEXT[push.status])}
+            {push.devices !== null && push.status !== 'verificando' && push.status !== 'sem_chave' && ` ${devicesText(viewer, push.devices)}`}
           </p>
           {push.note && <p className={`${s.msg} ${s.msgOk}`} role="status">{push.note}</p>}
           {push.error && <p className={`${s.msg} ${s.msgErr}`} role="alert">{push.error}</p>}
           <div className={s.actions}>
             {push.status === 'nao_inscrito' && <Button variant="primary" icon="bell" pending={push.busy} onClick={() => void push.enable()}>Ativar neste aparelho</Button>}
             {push.status === 'inscrito' && <>
-              <Button pending={push.busy} onClick={() => void push.test()}>Enviar teste</Button>
+              {phoneCan(viewer).pushTest && <Button pending={push.busy} onClick={() => void push.test()}>Enviar teste</Button>}
               <Button variant="ghost" disabled={push.busy} onClick={() => void push.disable()}>Desativar</Button>
             </>}
             {(push.status === 'bloqueado' || push.status === 'sem_chave') && <Button variant="ghost" icon="refresh" disabled={push.busy} onClick={() => void push.recheck()}>Verificar de novo</Button>}
@@ -162,7 +169,7 @@ export function SettingsSheet({ push, soundOn, onSound, archived, onOpenStore, o
       <div className={s.group}>
         <div className={s.groupTitle}>Alertas</div>
         <button type="button" className={s.option} style={{ width: '100%' }} onClick={onAlerts}>
-          <span>Limites e resumo do dia</span><Icon name="chevRight" size={14} />
+          <span>{alertsEntryLabel(viewer)}</span><Icon name="chevRight" size={14} />
         </button>
       </div>
 
@@ -248,7 +255,13 @@ function parseNum(raw: string, spec: NumSpec): number | string {
   return v
 }
 
-export function AlertsSheet({ onClose }: { onClose: () => void }) {
+/**
+ * The alerts: the owner's limits, summary and test; a partner link reads only
+ * the recent alerts of its stores (the server scopes them and refuses the
+ * POST), so none of the settings is drawn or sent from its phone.
+ */
+export function AlertsSheet({ viewer, onClose }: { viewer: PhoneViewer; onClose: () => void }) {
+  const settings = phoneCan(viewer).alertSettings
   const [data, setData] = useState<AlertsGetResponse | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Partial<Record<NumKey, string>>>({})
@@ -362,7 +375,7 @@ export function AlertsSheet({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Sheet title="Alertas" lede="Salvos no servidor: valem para todas as lojas ativas, mesmo com o app fechado." onClose={onClose}>
+    <Sheet title="Alertas" lede={alertsLede(viewer)} onClose={onClose}>
       {loadError ? (
         <ErrorState title="Não foi possível abrir os alertas" action={<Button onClick={() => setAttempt(a => a + 1)} icon="refresh">Tentar de novo</Button>}>{loadError}</ErrorState>
       ) : !data ? (
@@ -371,9 +384,10 @@ export function AlertsSheet({ onClose }: { onClose: () => void }) {
         </div>
       ) : (
         <>
-          {pushBlockedText(data) && (
-            <p className={`${s.msg} ${s.msgErr}`} style={{ padding: '0 0 8px' }}>{pushBlockedText(data)}</p>
+          {alertsBlockedText(viewer, data) && (
+            <p className={`${s.msg} ${s.msgErr}`} style={{ padding: '0 0 8px' }}>{alertsBlockedText(viewer, data)}</p>
           )}
+          {settings && <>
           <div className={s.box}>
             {RULES.map(r => numField(r.num, r.title, r.help, {
               key: r.rule, name: `Alerta: ${r.title}`,
@@ -397,6 +411,7 @@ export function AlertsSheet({ onClose }: { onClose: () => void }) {
             <p className={s.lede} style={{ marginTop: 6 }}>Avalia as lojas e envia o que estiver fora dos limites, mais o resumo, ignorando o envio único do dia.</p>
             {testMsg && <p className={`${s.msg} ${testMsg.ok ? s.msgOk : s.msgErr}`} style={{ padding: 0 }} role="status">{testMsg.text}</p>}
           </div>
+          </>}
           <div className={s.group}>
             {/* A row is an alert the server fired (its once-a-day claim), not a
                 delivery receipt: each says what it reached, from the count

@@ -1,4 +1,5 @@
-import { mobileAuthOk, unauthorized } from '@/lib/mobileAuth'
+import { unauthorized } from '@/lib/mobileAuth'
+import { mobileViewer } from '@/lib/mobileViewer'
 import { listStores } from '@/lib/access'
 import { landingNotes, resolve, viewerStores as buildViewerStores, type Selection } from '@/lib/period'
 import { viewerStoresOf } from '@/lib/views/periodFacts'
@@ -25,11 +26,13 @@ export const dynamic = 'force-dynamic'
  * store picker. 400 only for a malformed request; a long or future range is
  * fitted and announced in the resolution's notes (R9).
  *
- * Owner only (the magic-link cookie or the x-mobile-token header): this surface
- * spans every store, so a partner's Clerk session gets nothing here.
+ * The viewer's stores only (lib/mobileViewer): the owner (magic-link cookie or
+ * x-mobile-token header) sees every store, a partner link its account's. A
+ * partner's Clerk session gets nothing here.
  */
 export async function GET(req: Request) {
-  if (!(await mobileAuthOk(req))) return unauthorized()
+  const viewer = await mobileViewer(req)
+  if (!viewer) return unauthorized()
 
   const sp = new URL(req.url).searchParams
   const parsed = parseMobilePeriod(sp)
@@ -37,7 +40,7 @@ export async function GET(req: Request) {
 
   try {
     const now = new Date() // clock-ok: the request instant every resolution of this answer uses
-    const visible = await listStores({ kind: 'owner' }, { includeArchived: true })
+    const visible = await listStores(viewer, { includeArchived: true })
     const { key, stores } = selectStores(sp.get('store'), visible)
     const facts = await viewerStoresOf(visible)
     // Several ids: a Todas of exactly those stores, on Todas' rule.

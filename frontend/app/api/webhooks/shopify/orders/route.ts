@@ -1,6 +1,6 @@
 import { query } from '@/lib/db'
 import { computeStorePnL } from '@/lib/engine'
-import { sendPushToAll } from '@/lib/push'
+import { accountOfStore, sendPush } from '@/lib/push'
 import { localDay } from '@/lib/sync/orderMapping'
 import { dayPhrase, newNonce, notificationHref, todayIn } from '@/lib/period'
 import { adminUrl, isOrderTopic, webhookAuthMethod } from '@/lib/sync/shopifyApi'
@@ -18,7 +18,8 @@ export const dynamic = 'force-dynamic'
  * collector's own mapping, so numbers move with the push — a paid, refunded
  * or cancelled order no longer waits for the next ten-minute sync, and a sale
  * is in "Lucro hoje" when its notification arrives. orders/create also feeds
- * the live feed (live_orders) and sends the sale push, once per order.
+ * the live feed (live_orders) and sends the sale push, once per order, to the
+ * owner's phones and to the phones of the store's own account only.
  *
  * Shopify drops a delivery that takes longer than five seconds, so the profit
  * line of the push is bounded and optional; the write never is.
@@ -27,13 +28,16 @@ export const dynamic = 'force-dynamic'
 interface Tenant {
   id: string; shop_name: string | null; shopify_domain: string; timezone: string
   client_secret: string | null; access_token: string | null; archived: boolean
+  /** The store's Opero account (with id, accountOfStore): whose partner
+   *  phones hear its sales. */
+  user_id: string | null
 }
 
 async function findTenant(shopDomain: string): Promise<Tenant | null> {
   const rows = await query<Tenant>(
     `SELECT id, shop_name, shopify_domain, COALESCE(timezone, 'UTC') AS timezone,
             shopify_client_secret AS client_secret, shopify_access_token AS access_token,
-            (archived_at IS NOT NULL) AS archived
+            (archived_at IS NOT NULL) AS archived, user_id
        FROM tenants WHERE lower(shopify_domain) = lower($1)
       ORDER BY archived_at NULLS FIRST, created_at LIMIT 1`,
     [shopDomain],
@@ -181,7 +185,9 @@ export async function POST(req: Request) {
     storeName, orderLabel, total, currency, usdTotal, profitToday: profit, profitDay: dayPhrase(saleDay, todayIn(tenant.timezone, now)), lineItems, country,
   })
   try {
-    await sendPushToAll({
+    // The owner's phones and this store's own account's phones, never
+    // another account's: a partner hears only its stores' sales.
+    await sendPush({ kind: 'store', storeId: tenant.id, account: accountOfStore(tenant) }, {
       kind: 'sale',
       title,
       body,

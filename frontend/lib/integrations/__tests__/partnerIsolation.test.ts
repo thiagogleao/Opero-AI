@@ -58,8 +58,19 @@ vi.mock('@/lib/access', async (orig) => {
   const m = await orig<typeof import('@/lib/access')>()
   return { ...m, getViewer: async () => ctl.viewer }
 })
+// A partner phone link (lib/partnerLinks): the opero_p cookie this request
+// carries, and the account the (mocked, read-only) link lookup answers with.
+const phone = vi.hoisted(() => ({ cookie: null as string | null, userId: null as string | null }))
+vi.mock('@/lib/partnerLinks', async (orig) => {
+  const m = await orig<typeof import('@/lib/partnerLinks')>()
+  return {
+    ...m,
+    lookupPartnerLink: async () => (phone.userId ? { id: 0, userId: phone.userId, revoked: false } : null),
+    touchPartnerLink: async () => {},
+  }
+})
 vi.mock('next/headers', () => ({
-  cookies: async () => ({ get: () => undefined }),
+  cookies: async () => ({ get: (name: string) => (name === 'opero_p' && phone.cookie ? { name, value: phone.cookie } : undefined) }),
   headers: async () => new Headers(),
 }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: async () => ({ userId: ctl.clerkUserId }) }))
@@ -134,6 +145,20 @@ const routes = env.hasDb ? {
   mobileCharges: await import('@/app/api/mobile/charges/route'),
 } : null
 
+// The phone app's routes, driven with a partner link (no owner credential).
+const phoneRoutes = env.hasDb ? {
+  home: await import('@/app/api/mobile/route'),
+  detail: await import('@/app/api/mobile/detail/route'),
+  shared: await import('@/app/api/mobile/shared/route'),
+  refresh: await import('@/app/api/mobile/refresh/route'),
+  charges: await import('@/app/api/mobile/charges/route'),
+  alerts: await import('@/app/api/mobile/alerts/route'),
+  finance: await import('@/app/api/mobile/finance/route'),
+  pushTest: await import('@/app/api/push/test/route'),
+  desktop: await import('@/app/api/desktop/route'),
+} : null
+const { forgetPartnerLinkCache } = await import('@/lib/mobileViewer')
+
 const { createOAuthState, viewerKey } = await import('@/lib/integrations/oauthState')
 const { sealPending } = await import('@/lib/integrations/pending')
 
@@ -195,17 +220,22 @@ beforeEach(() => {
   ctl.fbAccounts = null
   ctl.clerkUserId = null
   errorSpy.mockClear()
+  phone.cookie = null
+  phone.userId = null
+  forgetPartnerLinkCache()
 })
 
 const readOnlyRefused = () =>
   errorSpy.mock.calls.some(args => args.some(a => /read-only transaction/i.test(String(a))))
 
 describe.skipIf(!env.hasDb)('partner isolation (production, read-only)', () => {
-  it('reads the three real Clerk accounts from tenants', () => {
-    expect(fx!.accounts).toHaveLength(3)
+  it('reads the four real Clerk accounts from tenants', () => {
+    expect(fx!.accounts).toHaveLength(4)
     expect(fx!.accounts).toContain('user_3CVoVQYfnj1Ljnm3tf0iHP40fxX')
     expect(fx!.accounts.some(a => a.startsWith('user_3EuX'))).toBe(true)
     expect(fx!.accounts.some(a => a.startsWith('user_3Imfj'))).toBe(true)
+    // Secret Moan's owner (store added 05/12/2026).
+    expect(fx!.accounts.some(a => a.startsWith('user_3N1A8'))).toBe(true)
     expect(fx!.secrets.length).toBeGreaterThan(5)
   })
 
@@ -298,8 +328,6 @@ describe.skipIf(!env.hasDb)('partner isolation (production, read-only)', () => {
       }
     })
 
-    it('reaches the database with valid SQL on its own store (refused only because the session is read-only)', async () => {
-      const r = routes!
     it('gets 404 on /cobrancas and no account result, even for its own stores (bank charges stay owner-only)', async () => {
       const notFound = (e: unknown) => (e as { digest?: string })?.digest === 'NEXT_HTTP_ERROR_FALLBACK;404'
       const page = await import('@/app/cobrancas/page')
@@ -318,6 +346,8 @@ describe.skipIf(!env.hasDb)('partner isolation (production, read-only)', () => {
       expect(ctl.calls).toEqual([])
     })
 
+    it('reaches the database with valid SQL on its own store (refused only because the session is read-only)', async () => {
+      const r = routes!
       const S = own().find(s => !s.archived)!
       for (const [label, run] of [
         ['archive', () => call(r.storeById, 'PATCH', `/api/stores/${S.id}`, { params: { id: S.id }, body: { archived: true } })],
@@ -350,8 +380,6 @@ describe.skipIf(!env.hasDb)('partner isolation (production, read-only)', () => {
       expect(res.text).not.toContain(F.shop_name)
       assertNoLeak(res, 'connect add foreign domain')
     })
-  })
-
 
     it('has no access to /api/mobile/charges (account bank rows): the plain 404, for its own stores too', async () => {
       const failures: string[] = []
@@ -365,6 +393,84 @@ describe.skipIf(!env.hasDb)('partner isolation (production, read-only)', () => {
       }
       expect(failures).toEqual([])
     })
+
+    describe('with its phone link (opero_p)', () => {
+      beforeEach(() => {
+        ctl.viewer = null // no Clerk session on the phone: the link alone decides
+        phone.userId = userId
+        phone.cookie = 'p'.repeat(43)
+      })
+      /** Every id of another account's stores, and every name no own store shares. */
+      const foreignMarks = () => {
+        const ownNames = new Set(own().map(s => s.shop_name))
+        return [...foreign().map(s => s.id), ...foreign().map(s => s.shop_name).filter(n => n && !ownNames.has(n))]
+      }
+      const leaks = (text: string) => foreignMarks().filter(m => text.includes(m)).length
+
+      it('home, detail and alerts list only its own stores', async () => {
+        const p = phoneRoutes!
+        const home = await call(p.home, 'GET', '/api/mobile?store=all&period=today')
+        expect(home.status).toBe(200)
+        const opts = (home.json!.storeOptions as { id: string }[]).map(s => s.id).sort()
+        expect(opts).toEqual(own().filter(s => !s.archived).map(s => s.id).sort())
+        expect(leaks(home.text), 'home: foreign store ids or names').toBe(0)
+        assertNoLeak(home, 'phone home')
+
+        const paises = await call(p.detail, 'GET', '/api/mobile/detail?section=paises&period=30d&store=all')
+        expect([200, 500]).toContain(paises.status)
+        expect(leaks(paises.text), 'detail paises: foreign store ids or names').toBe(0)
+        assertNoLeak(paises, 'phone detail paises')
+
+        const alerts = await call(p.alerts, 'GET', '/api/mobile/alerts')
+        expect(alerts.status).toBe(200)
+        const ownIds = new Set(own().map(s => s.id))
+        expect((alerts.json!.recent as { storeId: string | null }[]).every(r => r.storeId !== null && ownIds.has(r.storeId))).toBe(true)
+        expect(leaks(alerts.text), 'alerts: foreign store ids or names').toBe(0)
+      })
+
+      it("answers 404 for another account's store on every phone route", async () => {
+        const p = phoneRoutes!
+        const failures: string[] = []
+        for (const F of foreign()) {
+          for (const [label, run] of [
+            ['home', () => call(p.home, 'GET', `/api/mobile?store=${F.id}&period=today`)],
+            ['detail', () => call(p.detail, 'GET', `/api/mobile/detail?section=campanhas&period=7d&store=${F.id}`)],
+            ['shared', () => call(p.shared, 'GET', `/api/mobile/shared?store=${F.id}&from=2026-11-01&to=2026-11-30`)],
+            ['refresh GET', () => call(p.refresh, 'GET', `/api/mobile/refresh?store=${F.id}&since=2026-12-01T00:00:00.000Z`)],
+          ] as const) {
+            const res = await run()
+            // The store's position in the list, never its id or name.
+            if (res.status !== 404) failures.push(`${label} store #${foreign().indexOf(F)}: HTTP ${res.status}`)
+            assertNoLeak(res, `phone ${label} foreign`)
+          }
+        }
+        expect(failures).toEqual([])
+        expect(ctl.calls).toEqual([])
+      })
+
+      it('gets the plain 404 on every owner-only route, its own stores included', async () => {
+        const p = phoneRoutes!
+        const S = own()[0]
+        const failures: string[] = []
+        for (const [label, run] of [
+          ['charges all', () => call(p.charges, 'GET', '/api/mobile/charges?store=all&period=today')],
+          ['charges own', () => call(p.charges, 'GET', `/api/mobile/charges?store=${S.id}&period=30d`)],
+          ['finance GET', () => call(p.finance, 'GET', '/api/mobile/finance')],
+          ['finance POST', () => call(p.finance, 'POST', '/api/mobile/finance', { body: { action: 'setNote' } })],
+          ['alerts POST test', () => call(p.alerts, 'POST', '/api/mobile/alerts', { body: { action: 'test' } })],
+          ['alerts POST config', () => call(p.alerts, 'POST', '/api/mobile/alerts', { body: { config: {} } })],
+          ['push test', () => call(p.pushTest, 'POST', '/api/push/test', { body: {} })],
+          ['desktop', () => call(p.desktop, 'GET', '/api/desktop?action=tenants')],
+        ] as const) {
+          const res = await run()
+          if (res.status !== 404 || res.text !== 'Not found') failures.push(`${label}: HTTP ${res.status}`)
+        }
+        expect(failures).toEqual([])
+        expect(ctl.calls).toEqual([])
+      })
+    })
+  })
+
   describe('rules on linking ad accounts and Shopify credentials', () => {
     const THIAGO = 'user_3CVoVQYfnj1Ljnm3tf0iHP40fxX'
     const mokoo = () => fx!.stores.find(s => s.id === THIAGO)!

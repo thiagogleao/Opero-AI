@@ -387,7 +387,9 @@ describe('mergeCountries', () => {
       { store: EPOCH, value: { ...countryReport(EPOCH, [country('US', 10, 1000, 400)]), sharedLeftOut: lo } },
       { store: MOKOO, value: { ...countryReport(MOKOO, [country('US', 5, 500, 200)]), sharedLeftOut: null } },
     ], 12, id => (id === 'camp' ? 'CAMP HALLOW' : null))
-    expect(m.sharedLeftOut).toEqual([{ ...lo, storeId: 'epoch', store: 'EPOCH', salesStores: [{ id: 'camp', name: 'CAMP HALLOW' }, { id: 'gone', name: null }] }])
+    // A sales store the viewer cannot see ('gone': another account) is not
+    // even listed by id: its tenant id would reach a partner's phone.
+    expect(m.sharedLeftOut).toEqual([{ ...lo, salesStoreIds: ['camp'], storeId: 'epoch', store: 'EPOCH', salesStores: [{ id: 'camp', name: 'CAMP HALLOW' }] }])
     // Nothing left out: an empty list (the phone shows no line).
     expect(mergeCountries([{ store: MOKOO, value: countryReport(MOKOO, [country('US', 5, 500, 200)]) }]).sharedLeftOut).toEqual([])
   })

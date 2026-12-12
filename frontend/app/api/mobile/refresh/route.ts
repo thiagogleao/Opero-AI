@@ -1,5 +1,6 @@
-import { mobileAuthOk, unauthorized } from '@/lib/mobileAuth'
-import { listStores, type StoreRef } from '@/lib/access'
+import { unauthorized } from '@/lib/mobileAuth'
+import { mobileViewer } from '@/lib/mobileViewer'
+import { listStores, type StoreRef, type Viewer } from '@/lib/access'
 import { selectStores, StoreSelectionError } from '@/lib/views/mobile'
 import { laneBusy, launch, syncAllowed } from '@/lib/sync/jobs'
 import {
@@ -18,9 +19,10 @@ function disabled(): Response {
 }
 
 /** Active stores named by `store` (query) or `stores` (JSON body); 'all' or
- *  nothing means every active store. Archived stores are not synced. */
-async function resolveTargets(param: string | null): Promise<StoreRef[]> {
-  const visible = await listStores({ kind: 'owner' }, { includeArchived: true })
+ *  nothing means every active store the viewer may see (a partner link: its
+ *  account's). Archived stores are not synced. */
+async function resolveTargets(viewer: Viewer, param: string | null): Promise<StoreRef[]> {
+  const visible = await listStores(viewer, { includeArchived: true })
   const { stores } = selectStores(param, visible)
   if (stores.some(s => s.archived)) throw new StoreSelectionError(400, 'Loja arquivada não é sincronizada')
   return stores
@@ -34,7 +36,8 @@ async function resolveTargets(param: string | null): Promise<StoreRef[]> {
  * run collectors (DATABASE_READ_ONLY=1 or AUTO_SYNC_DISABLED=1).
  */
 export async function POST(req: Request) {
-  if (!(await mobileAuthOk(req))) return unauthorized()
+  const viewer = await mobileViewer(req)
+  if (!viewer) return unauthorized()
   // Before anything else: nothing below may plan, let alone start, a
   // collector on a server that must not write.
   if (!syncAllowed()) return disabled()
@@ -47,7 +50,7 @@ export async function POST(req: Request) {
 
   let targets: StoreRef[]
   try {
-    targets = await resolveTargets(param)
+    targets = await resolveTargets(viewer, param)
   } catch (err) {
     if (err instanceof StoreSelectionError) return Response.json({ error: err.message }, { status: err.status })
     throw err
@@ -90,14 +93,15 @@ export async function POST(req: Request) {
  * started since then, so the phone can stop its spinner when the syncs end.
  */
 export async function GET(req: Request) {
-  if (!(await mobileAuthOk(req))) return unauthorized()
+  const viewer = await mobileViewer(req)
+  if (!viewer) return unauthorized()
   const sp = new URL(req.url).searchParams
   const since = new Date(sp.get('since') ?? '')
   if (Number.isNaN(since.getTime())) return Response.json({ error: 'Parâmetro since inválido' }, { status: 400 })
 
   let targets: StoreRef[]
   try {
-    targets = await resolveTargets(sp.get('store'))
+    targets = await resolveTargets(viewer, sp.get('store'))
   } catch (err) {
     if (err instanceof StoreSelectionError) return Response.json({ error: err.message }, { status: err.status })
     throw err

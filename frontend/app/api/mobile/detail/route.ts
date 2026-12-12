@@ -1,4 +1,5 @@
-import { mobileAuthOk, unauthorized } from '@/lib/mobileAuth'
+import { unauthorized } from '@/lib/mobileAuth'
+import { mobileViewer, viewerKey } from '@/lib/mobileViewer'
 import { listStores } from '@/lib/access'
 import { getAlertConfig } from '@/lib/alerts'
 import { selectStores, StoreSelectionError } from '@/lib/views/mobile'
@@ -20,19 +21,22 @@ export const dynamic = 'force-dynamic'
  * lib/data/* and echoing the request. Fetched only when a tab is opened, so
  * the headline never waits on a tab nobody looks at.
  *
- * Owner only, like /api/mobile: these lists span every store.
+ * The viewer's stores only, like /api/mobile: storeNames (where shared sales
+ * went) is the viewer's own list, never another account's stores.
  */
 export async function GET(req: Request) {
-  if (!(await mobileAuthOk(req))) return unauthorized()
+  const viewer = await mobileViewer(req)
+  if (!viewer) return unauthorized()
 
   try {
     const q = parseDetailQuery(new URL(req.url).searchParams)
-    const visible = await listStores({ kind: 'owner' }, { includeArchived: true })
+    const visible = await listStores(viewer, { includeArchived: true })
     const { key, stores } = selectStores(q.store, visible)
     const cfg = await getAlertConfig()
     const body = await mobileDetailOnce({ ...q, storeKey: key }, stores, {
       thresholds: { minMargin: cfg.scaleAlerts.threshold },
       storeNames: new Map(visible.map(s => [s.id, s.name])),
+      viewerKey: viewerKey(viewer),
     })
     return Response.json(body, { headers: { 'Cache-Control': 'no-store' } })
   } catch (err) {

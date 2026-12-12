@@ -38,6 +38,7 @@ import { dueByLabel, feedLine, liveFeedSpeed } from '../_lib/labels'
 import { NetBarsLegend } from './NetBars'
 import { TapBars, TapHours } from './TapBars'
 import { daysToColumns, hoursToColumns } from './tapBarsLogic'
+import { disputesHedge, OWNER_PHONE, reconnectHint, type PhoneViewer } from '../_lib/phoneViewer'
 import s from '../m.module.css'
 import { rangeBeside } from '@/lib/period'
 
@@ -749,7 +750,11 @@ function awaitingSplit(list: { name: string; count: number }[]): string {
   return joinNames(list.map(a => `${formatCount(a.count)} da ${a.name}`))
 }
 
-export function ChargebackBlock({ data, deviceTz, now }: { data: Data; deviceTz: string; now: number }) {
+export function ChargebackBlock({ data, deviceTz, now, viewer = OWNER_PHONE }: {
+  data: Data; deviceTz: string; now: number
+  /** A partner link cannot reconnect a store: it is told who can (_lib/phoneViewer). */
+  viewer?: PhoneViewer
+}) {
   const [allDue, setAllDue] = useState(false)
   const h = data.chargebackHealth
   // Deadlines are instants: shown on this phone's clock, with the hour.
@@ -799,7 +804,7 @@ export function ChargebackBlock({ data, deviceTz, now }: { data: Data; deviceTz:
   // disputesReadable): said plainly, instead of only hedging a zero.
   const unreadable = h?.unreadable ?? []
   const unreadableNote = unreadable.length ? (
-    <>O app não tem permissão para ler as disputas {several ? `de ${joinNames(unreadable.map(u => u.name))}` : 'desta loja'} no Shopify Payments: zero aqui não quer dizer que não houve nenhuma. Reconecte a loja em Ajustes, no computador, para dar a permissão.</>
+    <>O app não tem permissão para ler as disputas {several ? `de ${joinNames(unreadable.map(u => u.name))}` : 'desta loja'} no Shopify Payments: zero aqui não quer dizer que não houve nenhuma. {reconnectHint(viewer)}</>
   ) : null
   // Summary tiles (spec §3.10): the worst rate, the lost ones, the ones waiting.
   const worst = h && h.byStore.length ? h.byStore.reduce((x, y) => (y.rate > x.rate ? y : x)) : null
@@ -833,7 +838,7 @@ export function ChargebackBlock({ data, deviceTz, now }: { data: Data; deviceTz:
             // so the zero is not proof — no check icon, and say where to look.
             <EmptyState compact icon={unreadable.length ? 'alert' : 'info'}
               title={unreadable.length && !several ? 'Sem permissão para ler as disputas desta loja' : several ? 'Nenhuma disputa lida destas lojas' : 'Nenhuma disputa lida desta loja'}>
-              {unreadableNote ?? 'O Opero só vê as disputas que o app da Shopify tem permissão para ler. Se em Ajustes (no computador) faltar a permissão de chargebacks, zero aqui não quer dizer que não houve nenhuma.'}
+              {unreadableNote ?? disputesHedge(viewer)}
             </EmptyState>
           )}
           {/* A dispute opened before the 90 days can still be waiting. */}
@@ -860,7 +865,7 @@ export function ChargebackBlock({ data, deviceTz, now }: { data: Data; deviceTz:
             {neverRead.length > 0 && (
               <span className={s.rowTags}>
                 <InfoTip trigger={<Chip tone="warn" icon="alert" size="sm">{plural(neverRead.length, 'loja sem disputas lidas', 'lojas sem disputas lidas')}</Chip>} className={s.chipTip}>
-                  {`Sem ${joinNames(neverRead)}, cujas disputas nunca foram lidas: o app pode não ter permissão para ler as disputas no Shopify Payments, e zero aqui não quer dizer que não houve nenhuma. Reconecte a loja em Ajustes, no computador, para dar a permissão.`}
+                  {`Sem ${joinNames(neverRead)}, cujas disputas nunca foram lidas: o app pode não ter permissão para ler as disputas no Shopify Payments, e zero aqui não quer dizer que não houve nenhuma. ${reconnectHint(viewer)}`}
                 </InfoTip>
               </span>
             )}

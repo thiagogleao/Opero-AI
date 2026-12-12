@@ -728,9 +728,13 @@ export function mergeCountries(
     const lo = r.sharedLeftOut
     const back = backOf(r)
     if (lo && !back) {
+      // Only stores the viewer may see are named or even listed by id: the
+      // journey read behind salesStoreIds spans every account, and another
+      // account's tenant id must never reach a partner's phone.
+      const seen = lo.salesStoreIds.filter(id => nameOf(id) !== null)
       sharedLeftOut.push({
-        ...lo, storeId: store.id, store: store.name,
-        salesStores: lo.salesStoreIds.map(id => ({ id, name: nameOf(id) })),
+        ...lo, salesStoreIds: seen, storeId: store.id, store: store.name,
+        salesStores: seen.map(id => ({ id, name: nameOf(id) })),
       })
     }
     revenue += r.totals.revenue
@@ -932,6 +936,9 @@ export interface DetailContext {
   thresholds?: Partial<ScaleThresholds>
   /** Every store the viewer may see (id → name), to say where shared sales went. */
   storeNames?: ReadonlyMap<string, string>
+  /** Who asks ('owner' or 'partner:<userId>', lib/mobileViewer viewerKey):
+   *  part of the in-flight key, so one viewer never joins another's build. */
+  viewerKey?: string
   now?: Date
   /** The stores' facts (archive instants, first dates); read when absent. */
   viewerStores?: ViewerStores
@@ -1065,7 +1072,11 @@ const inflight = new Map<string, Promise<MobileDetailResponse>>()
 export function mobileDetailOnce(
   q: DetailQuery & { storeKey: string }, stores: readonly StoreRef[], ctx: DetailContext = {},
 ): Promise<MobileDetailResponse> {
-  const k = `${q.section}|${q.storeKey}|${q.period}|${q.from ?? ''}|${q.to ?? ''}`
+  // The answer depends on who asks (storeNames names the shared sales and
+  // campaigns billed elsewhere; the thresholds judge the campaigns): a
+  // partner must never join an owner build of the same store and period.
+  const who = JSON.stringify([ctx.viewerKey ?? '', [...(ctx.storeNames ?? new Map<string, string>())].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)), ctx.thresholds ?? null])
+  const k = `${q.section}|${q.storeKey}|${q.period}|${q.from ?? ''}|${q.to ?? ''}|${who}`
   const hit = inflight.get(k)
   if (hit) return hit
   const p = buildMobileDetail(q, stores, ctx).finally(() => inflight.delete(k))

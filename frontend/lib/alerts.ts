@@ -1,5 +1,8 @@
 import { query } from './db'
-import { pushDeviceCount, pushKeysConfigured, sendPushToAll, type PushKind, type PushResult } from './push'
+import {
+  accountOfStore, partnerAudiences, pushDeviceCount, pushKeysConfigured, sendPush,
+  type PushAudience, type PushKind, type PushResult,
+} from './push'
 import { listStores, type StoreRef } from './access'
 import { computePnL, type PnL } from './engine/pnl'
 import { REFERENCE_TZ, minutesIntoDay, safeTz, shiftDate, todayInTz } from './engine/dates'
@@ -16,6 +19,9 @@ import { adChannelOf, channelRoas, type AdChannel } from './views/adChannel'
  * The thresholds live in the database rather than in a browser, because the
  * thing that evaluates them is a server-side scheduler with no client. They are
  * owner-level: the same scope as the phone, which spans every active store.
+ * Who hears a push is narrower (lib/push PushAudience): a store's alert goes
+ * to the owner's phones and to that store's own account's partner phones; the
+ * owner's summary to the owner; each partner account gets its own summary.
  *
  * Every number comes from the profit engine, and each store is judged on its
  * own clock and against its own break-even: a single fixed ROAS target was
@@ -209,9 +215,18 @@ async function claim(kind: string, key: string, day: string, payload: Record<str
 }
 
 /** Store on the claim what its push reached (devices that accepted it, how
- *  many were on file, whether this server had a push key), for the sheet. */
-async function recordDelivery(kind: string, key: string, day: string, res: PushResult, extra: Record<string, unknown> = {}): Promise<void> {
-  const fields = { ...extra, delivered: res.sent, devices: res.devices, keys: pushKeysConfigured() }
+ *  many were on file, whether this server had a push key), for the sheet.
+ *  With `account` (a store event's Opero account), also what it reached on
+ *  that account's partner phones alone: a partner's sheet shows that, never
+ *  a total that counts the owner's devices. */
+async function recordDelivery(
+  kind: string, key: string, day: string, res: PushResult, extra: Record<string, unknown> = {}, account?: string,
+): Promise<void> {
+  const fields: Record<string, unknown> = { ...extra, delivered: res.sent, devices: res.devices, keys: pushKeysConfigured() }
+  if (account) {
+    const a = res.accounts?.[account]
+    fields.account = { delivered: a?.sent ?? 0, devices: a?.devices ?? 0 }
+  }
   await query(
     `UPDATE alert_events SET payload = COALESCE(payload, '{}'::jsonb) || $4::jsonb
       WHERE kind = $1 AND tenant_id = $2 AND day = $3::date`,
@@ -418,7 +433,20 @@ export async function loadAlertInputs(stores: StoreRef[], now: Date = new Date()
   return out
 }
 
-interface RunOpts { force?: boolean; dryRun?: boolean }
+interface RunOpts {
+  force?: boolean
+  dryRun?: boolean
+  /** Send to the owner's phones only (the "Testar agora" button): a test the
+   *  owner fires must not reach a partner's phone, and partner summaries are
+   *  not built. */
+  ownerOnly?: boolean
+}
+
+/** Who hears an event of `store`: the owner's phones plus the phones of the
+ *  store's own account (never another account's), or the owner alone. */
+export function storeAudience(store: Pick<StoreRef, 'id' | 'userId'>, opts: Pick<RunOpts, 'ownerOnly'> = {}): PushAudience {
+  return opts.ownerOnly ? { kind: 'owner' } : { kind: 'store', storeId: store.id, account: accountOfStore(store) }
+}
 
 /** Send one push under a once-per-day claim and record on the claim what it
  *  reached (one that reached nobody can be taken again: see claim()).
@@ -427,17 +455,18 @@ async function deliver(
   claimKind: string, claimKey: string, day: string,
   push: { title: string; body: string; url: string; tag: string; kind: PushKind; data: Record<string, unknown> },
   opts: RunOpts,
+  audience: PushAudience,
 ): Promise<number> {
   if (!opts.force && !(await claim(claimKind, claimKey, day, { title: push.title }))) return 0
   let res: PushResult
   try {
-    res = await sendPushToAll(push)
+    res = await sendPush(audience, push)
   } catch (err) {
     if (!opts.force) await release(claimKind, claimKey, day).catch(() => {})
     throw err
   }
   if (!opts.force) {
-    await recordDelivery(claimKind, claimKey, day, res)
+    await recordDelivery(claimKind, claimKey, day, res, {}, audience.kind === 'store' ? audience.account : undefined)
       .catch(err => console.error('[alerts] could not record the delivery of', claimKind, claimKey, err))
   }
   return res.sent
@@ -465,7 +494,7 @@ export async function runAlertChecks(opts: RunOpts = {}): Promise<FiredAlert[]> 
   const anyRule = cfg.roasDrop.enabled || cfg.spendNoSales.enabled || cfg.spendSpike.enabled || cfg.marginDrop.enabled
   if (!anyRule) return []
   // Nobody to tell: do not price anything, and claim nothing.
-  if (!opts.dryRun && (await pushDeviceCount()) === 0) return []
+  if (!opts.dryRun && (await pushDeviceCount(opts.ownerOnly ? { kind: 'owner' } : undefined)) === 0) return []
   // Each store is judged on its own clock, but the owner sleeps on Brasília's:
   // a Tokyo store's mature day lands at night in Brazil. Nothing is claimed
   // in quiet hours, so the alert still fires once the owner is awake.
@@ -473,16 +502,21 @@ export async function runAlertChecks(opts: RunOpts = {}): Promise<FiredAlert[]> 
 
   const stores = await activeStores()
   if (!stores.length) return []
+  const byId = new Map(stores.map(s => [s.id, s]))
   const inputs = await loadAlertInputs(stores)
 
   const fired: FiredAlert[] = []
   for (const input of inputs) {
+    const store = byId.get(input.storeId)
     for (const a of evaluateStoreAlerts(input, cfg, { ignoreHour: opts.force })) {
+      // The owner, plus this store's own account; a store the list lost in
+      // between reaches the owner only.
+      const audience: PushAudience = store ? storeAudience(store, opts) : { kind: 'owner' }
       const delivered = opts.dryRun ? 0 : await deliver(a.kind, a.storeId, a.day, {
         title: a.title, body: a.body, url: a.url, kind: 'alert',
         tag: `${a.kind}-${a.storeId}-${a.day}`,
         data: { kind: a.kind, tenantId: a.storeId },
-      }, opts)
+      }, opts, audience)
       if (opts.dryRun || delivered > 0) {
         fired.push({ kind: a.kind, storeId: a.storeId, store: a.store, title: a.title, body: a.body, delivered })
       }
@@ -526,7 +560,7 @@ export function scalePushText(
 export async function runScaleChecks(opts: RunOpts = {}): Promise<FiredAlert[]> {
   const cfg = await getAlertConfig()
   if (!cfg.scaleAlerts.enabled && !opts.force && !opts.dryRun) return []
-  if (!opts.dryRun && (await pushDeviceCount()) === 0) return []
+  if (!opts.dryRun && (await pushDeviceCount(opts.ownerOnly ? { kind: 'owner' } : undefined)) === 0) return []
   if (!opts.force && !opts.dryRun && inQuietHours()) return []
 
   const stores = await activeStores()
@@ -564,7 +598,7 @@ export async function runScaleChecks(opts: RunOpts = {}): Promise<FiredAlert[]> 
         title, body, url: storeUrl(store.id, { tab: 'campanhas', from: judged.from, to: judged.to }), kind: 'scale',
         tag: `${kind}-${c.campaignId}-${day}`,
         data: { kind, tenantId: store.id, campaignId: c.campaignId },
-      }, opts)
+      }, opts, storeAudience(store, opts))
       if (opts.dryRun || delivered > 0) fired.push({ kind, storeId: store.id, store: store.name, title, body, delivered })
     }
   }
@@ -665,10 +699,78 @@ export interface SummaryResult {
   summary: DailySummary | null
 }
 
+/** The claim key of the owner's all-store summary. */
+export const OWNER_SUMMARY_KEY = '*'
+
+/** The claim key of one partner account's own summary (never '*'). */
+export const accountSummaryKey = (userId: string) => `acct:${userId}`
+
+/** Whose summary: the owner's (every active store, the owner's phones) or one
+ *  partner account's (its own active stores, its own phones). */
+type SummaryAudience = { kind: 'owner' } | { kind: 'partner'; userId: string }
+
 /**
- * Push the day's result for every active store, compared with yesterday at the
- * same time on each store's own clock — the same numbers as the phone's
- * Todas / Hoje. Once per day unless forced; `dryRun` builds it without sending.
+ * One audience's summary: built over exactly that audience's active stores
+ * (listStores), claimed under its own key and sent to its phones only, so a
+ * partner's payload never carries another account's store or figures.
+ */
+async function sendSummaryTo(
+  who: SummaryAudience, cfg: AlertConfig, now: Date, day: string, opts: RunOpts,
+): Promise<SummaryResult> {
+  const none: SummaryResult = { sent: false, delivered: 0, summary: null }
+  const key = who.kind === 'owner' ? OWNER_SUMMARY_KEY : accountSummaryKey(who.userId)
+  const audience: PushAudience = who
+  if (!opts.dryRun) {
+    if ((await pushDeviceCount(audience)) === 0) return none
+    if (!opts.force && !(await claim('daily_summary', key, day, { hour: cfg.dailySummary.hour }))) return none
+  }
+
+  let summary: DailySummary
+  let res: PushResult
+  try {
+    const stores = who.kind === 'owner' ? await activeStores() : await listStores(who)
+    if (!stores.length) {
+      if (!opts.dryRun && !opts.force) await release('daily_summary', key, day)
+      return none
+    }
+    const view = await buildPortfolioFor(stores, preset('today'), now,
+      { liveFeed: false, chargebackHealth: false, freshness: false })
+    summary = dailySummaryOf(view)
+    if (opts.dryRun) return { sent: false, delivered: 0, summary }
+
+    res = await sendPush(audience, {
+      // The day the summary is about, on Todas' calendar: tapped after
+      // midnight it opens that day, not the new and nearly empty one. On a
+      // partner's phone "todas" is that account's stores.
+      title: summary.title, body: summary.body, url: summaryUrl(view.anchorToday, view.storeIds), kind: 'summary',
+      tag: `daily-summary-${day}`,
+      data: { kind: 'daily_summary', profit: summary.profit },
+    })
+  } catch (err) {
+    // A claim whose summary never went out must not block the day.
+    if (!opts.dryRun && !opts.force) await release('daily_summary', key, day).catch(() => {})
+    throw err
+  }
+  // Its title too: the sheet shows the summary's own line, not only its kind.
+  // One that reached nobody stays re-claimable (claim()).
+  if (!opts.force) {
+    await recordDelivery('daily_summary', key, day, res, { title: summary.title })
+      .catch(err => console.error('[alerts] could not record the daily summary delivery', err))
+  }
+  const whose = who.kind === 'owner' ? 'owner' : 'a partner account'
+  console.log(`[alerts] daily summary for ${day} (${whose}): profit ${summary.profit.toFixed(2)}, ${res.sent} device(s)`)
+  return { sent: res.sent > 0, delivered: res.sent, summary }
+}
+
+/**
+ * Push the day's result, compared with yesterday at the same time on each
+ * store's own clock — the same numbers as the phone's Todas / Hoje.
+ *
+ * The owner gets the all-store summary on the owner's phones (claim '*'); the
+ * result returned is that one. Then each partner account with a subscribed
+ * phone gets a summary of its own stores only, under its own claim
+ * (accountSummaryKey) — not with `ownerOnly` (the test button) or `dryRun`.
+ * Once per day unless forced; `dryRun` builds the owner's without sending.
  */
 export async function sendDailySummary(opts: RunOpts = {}): Promise<SummaryResult> {
   const cfg = await getAlertConfig()
@@ -679,44 +781,34 @@ export async function sendDailySummary(opts: RunOpts = {}): Promise<SummaryResul
   // key and the push link must name the same day.
   const now = new Date() // clock-ok: the send instant of the cron run
   const day = todayInTz(REFERENCE_TZ, now)
-  if (!opts.dryRun) {
-    if ((await pushDeviceCount()) === 0) return none
-    if (!opts.force && !(await claim('daily_summary', '*', day, { hour: cfg.dailySummary.hour }))) return none
-  }
 
-  let summary: DailySummary
-  let res: PushResult
+  let owner: SummaryResult = none
+  let ownerError: unknown = null
   try {
-    const stores = await activeStores()
-    if (!stores.length) {
-      if (!opts.dryRun && !opts.force) await release('daily_summary', '*', day)
-      return none
-    }
-    const view = await buildPortfolioFor(stores, preset('today'), now,
-      { liveFeed: false, chargebackHealth: false, freshness: false })
-    summary = dailySummaryOf(view)
-    if (opts.dryRun) return { sent: false, delivered: 0, summary }
-
-    res = await sendPushToAll({
-      // The day the summary is about, on Todas' calendar: tapped after
-      // midnight it opens that day, not the new and nearly empty one.
-      title: summary.title, body: summary.body, url: summaryUrl(view.anchorToday, view.storeIds), kind: 'summary',
-      tag: `daily-summary-${day}`,
-      data: { kind: 'daily_summary', profit: summary.profit },
-    })
+    owner = await sendSummaryTo({ kind: 'owner' }, cfg, now, day, opts)
   } catch (err) {
-    // A claim whose summary never went out must not block the day.
-    if (!opts.dryRun && !opts.force) await release('daily_summary', '*', day).catch(() => {})
-    throw err
+    // The partners' summaries still go out; the owner's error is raised after.
+    ownerError = err
   }
-  // Its title too: the sheet shows the summary's own line, not only its kind.
-  // One that reached nobody stays re-claimable (claim()).
-  if (!opts.force) {
-    await recordDelivery('daily_summary', '*', day, res, { title: summary.title })
-      .catch(err => console.error('[alerts] could not record the daily summary delivery', err))
+
+  if (!opts.dryRun && !opts.ownerOnly) {
+    let accounts: string[] = []
+    try {
+      accounts = await partnerAudiences()
+    } catch (err) {
+      console.error('[alerts] could not list partner phones for the daily summary', err)
+    }
+    for (const userId of accounts) {
+      try {
+        await sendSummaryTo({ kind: 'partner', userId }, cfg, now, day, opts)
+      } catch (err) {
+        console.error('[alerts] a partner account daily summary failed', err)
+      }
+    }
   }
-  console.log(`[alerts] daily summary for ${day}: profit ${summary.profit.toFixed(2)}, ${res.sent} device(s)`)
-  return { sent: res.sent > 0, delivered: res.sent, summary }
+
+  if (ownerError) throw ownerError
+  return owner
 }
 
 // ─── API shapes (GET/POST /api/mobile/alerts) ─────────────────────────────────
@@ -750,9 +842,21 @@ function pgTime(v: string | Date | null): Date | null {
   return Number.isNaN(d.getTime()) ? null : d
 }
 
-/** The delivery of one alert_events row, from its payload. Pure. */
-export function deliveryOf(payload: unknown, sentAt: string | Date | null = null, now: Date = new Date()): AlertDelivery { // clock-ok: default for callers without a clock
+/** The delivery of one alert_events row, from its payload. Pure.
+ *  `scope: 'account'` (a partner's sheet): what it reached on the store's
+ *  account phones alone (recordDelivery's `account`), never the total that
+ *  counts the owner's devices; a row without that record is 'unknown'. */
+export function deliveryOf(
+  payload: unknown, sentAt: string | Date | null = null, now: Date = new Date(), // clock-ok: default for callers without a clock
+  scope: 'all' | 'account' = 'all',
+): AlertDelivery {
   if (!isObj(payload) || !('delivered' in payload)) return { state: 'unknown' }
+  if (scope === 'account' && payload.delivered !== null) {
+    const acc = payload.account
+    if (!isObj(acc)) return { state: 'unknown' }
+    payload = { ...payload, delivered: acc.delivered, devices: acc.devices }
+    if (!isObj(payload)) return { state: 'unknown' }
+  }
   const d = payload.delivered
   if (d === null) {
     const at = pgTime(sentAt)
@@ -784,17 +888,31 @@ export interface AlertEventRow {
 /**
  * The alerts fired in the last 24 hours, newest first, each with what it
  * reached. `nameOf` names the stores (archived ones included). Empty when
- * the table does not exist yet.
+ * the table does not exist yet. A partner account's own summary claims
+ * (accountSummaryKey, 'acct:…') are not listed: they are neither a store's
+ * row nor the owner's all-store summary.
+ *
+ * `storeIds` (a partner's sheet): only those stores' rows, chosen before the
+ * limit so other accounts' alerts cannot crowd them out, never the '*'
+ * summary, and each delivery counted on the account's phones only.
  */
-export async function loadRecentAlerts(nameOf: ReadonlyMap<string, string>, now: Date = new Date()): Promise<AlertEventRow[]> { // clock-ok: default for callers without a clock
+export async function loadRecentAlerts(
+  nameOf: ReadonlyMap<string, string>, now: Date = new Date(), // clock-ok: default for callers without a clock
+  opts: { storeIds?: readonly string[] } = {},
+): Promise<AlertEventRow[]> {
   let rows: { kind: string; tenant_id: string; day: string; sent_at: string; payload: unknown }[]
+  const scoped = opts.storeIds !== undefined
+  if (scoped && opts.storeIds!.length === 0) return []
   try {
     rows = await query(
       `SELECT kind, tenant_id, day::text AS day, sent_at::text AS sent_at, payload
          FROM alert_events
         WHERE sent_at > now() - interval '24 hours'
+          AND left(tenant_id, 5) <> 'acct:'
+          ${scoped ? `AND tenant_id <> '*' AND split_part(tenant_id, ':', 1) = ANY($1::text[])` : ''}
         ORDER BY sent_at DESC
-        LIMIT 30`)
+        LIMIT 30`,
+      scoped ? [[...opts.storeIds!]] : [])
   } catch {
     return [] // table not migrated yet
   }
@@ -805,7 +923,7 @@ export async function loadRecentAlerts(nameOf: ReadonlyMap<string, string>, now:
     return {
       kind: r.kind, storeId, store: storeId ? nameOf.get(storeId) ?? null : null,
       day: r.day, sentAt: r.sent_at, title: typeof p.title === 'string' ? p.title : null,
-      delivery: deliveryOf(r.payload, r.sent_at, now),
+      delivery: deliveryOf(r.payload, r.sent_at, now, scoped ? 'account' : 'all'),
     }
   })
 }

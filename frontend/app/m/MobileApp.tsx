@@ -37,6 +37,8 @@ import { refreshOutcome, refreshProgress } from './_lib/refreshProgress'
 import { getSoundPref, playChaChing, restoreSound, setSoundPref, subscribeSoundPref } from './_lib/sound'
 import { usePush } from './_lib/usePush'
 import { NO_SHARED_ADS, type PairOrdersKnown, type SharedAds } from './_lib/sharedAds'
+import type { PhoneViewer } from './_lib/phoneViewer'
+import { headerAccount, opensFinance, phoneCan } from './_lib/phoneViewer'
 import { Header, NoteStrip, PeriodBar, RefreshStrip, StoreChips, Strip } from './_components/Top'
 import {
   Attention, ChargebackBlock, DailyBlock, DayBlock, frozenTitle, LedgerBlock, LiveFeed, notYetTitle, phoneBand, RefundsBlock, SharedAdsNotes, StoreList,
@@ -51,13 +53,15 @@ import s from './m.module.css'
 
 type SheetName = 'period' | 'settings' | 'alerts' | null
 
-export default function MobileApp({ stores: firstStores, archived: firstArchived, facts, sharedAds }: {
+export default function MobileApp({ stores: firstStores, archived: firstArchived, facts, sharedAds, viewer }: {
   stores: MobileStoreOption[]; archived: MobileStoreOption[]
   /** The store facts the period rules resolve with (lib/period ViewerStores);
    *  every answer may bring newer ones (R19). */
   facts: ViewerStores
   /** Shared ad-account pairs, streamed by page.tsx (never rejects). */
   sharedAds: Promise<SharedAds>
+  /** Owner or partner link (_lib/phoneViewer), resolved by page.tsx. */
+  viewer: PhoneViewer
 }) {
   // Until the pairing arrives the screen simply has no pair note; it never
   // holds the numbers back.
@@ -88,6 +92,9 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
   const soundOn = useSyncExternalStore(subscribeSoundPref, getSoundPref, () => false)
   const [sheet, setSheet] = useState<SheetName>(null)
   const [force, setForce] = useState(0)
+  // A partner link never sees Finanças, the account result or the alert
+  // settings, and never asks for them (_lib/phoneViewer).
+  const can = phoneCan(viewer)
   // Finanças: its own screen in the same root (the stores' hooks keep running
   // underneath). The address carries #financas, so the phone's back gesture
   // closes it and a bookmark opens it; the viewStore mirrors only path and
@@ -95,12 +102,12 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
   const [finance, setFinance] = useState(false)
   const financePushed = useRef(false)
   useEffect(() => {
-    const sync = () => { const on = window.location.hash === '#financas'; if (!on) financePushed.current = false; setFinance(on) }
+    const sync = () => { const on = opensFinance(viewer, window.location.hash); if (!on) financePushed.current = false; setFinance(on) }
     sync()
     window.addEventListener('popstate', sync)
     window.addEventListener('hashchange', sync)
     return () => { window.removeEventListener('popstate', sync); window.removeEventListener('hashchange', sync) }
-  }, [])
+  }, [viewer])
   const openFinance = useCallback(() => {
     if (window.location.hash !== '#financas') {
       window.history.pushState(null, '', `${window.location.pathname}${window.location.search}#financas`)
@@ -378,7 +385,7 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
     )
   }
 
-  if (finance) {
+  if (finance && can.finance) {
     return (
       <div className={s.root}>
         <FinanceView onClose={closeFinance} />
@@ -398,8 +405,9 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
         refreshDisabled={archivedSel}
         onSettings={() => setSheet('settings')}
         settingsAlert={pushAlert}
+        account={headerAccount(viewer)}
       />
-      <button type="button" className={s.finEntry} onClick={openFinance}>Finanças <Icon name="chevRight" size={14} /></button>
+      {can.finance && <button type="button" className={s.finEntry} onClick={openFinance}>Finanças <Icon name="chevRight" size={14} /></button>}
       <StoreChips stores={stores} archived={archived} shown={shownV?.loja ?? null} saved={phone?.saved.loja ?? null}
         pendingKey={loadingThis && !fresh ? shownV?.loja ?? null : null} onPick={pickChip} />
       <PeriodBar
@@ -466,7 +474,7 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
             <>
               <PhoneNumberBand band={pb.band} heading={shownName || 'Números do período'} />
               {/* Resultado da conta: lucro − reembolsos e chargebacks − cobranças da conta (own fetch, out of the poll). */}
-              <AccountCash sel={sel} forceSignal={force} pollSignal={home.fetchedAt ?? 0} homeRange={fresh ? `${data.range.from}|${data.range.to}` : null} />
+              {can.accountCash && <AccountCash sel={sel} forceSignal={force} pollSignal={home.fetchedAt ?? 0} homeRange={fresh ? `${data.range.from}|${data.range.to}` : null} />}
               <DayBlock data={data} />
               <DailyBlock data={data} />
               <PeriodDetails
@@ -496,7 +504,7 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
           {data && fresh && verdict && (
             <>
               <RefundsBlock data={data} />
-              <ChargebackBlock data={data} deviceTz={deviceTz} now={now} />
+              <ChargebackBlock data={data} deviceTz={deviceTz} now={now} viewer={viewer} />
             </>
           )}
         </div>
@@ -506,7 +514,7 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
         {fresh && home.fetchedAt && (
           <span>Números de {fetchedClock} · {archivedSel ? 'loja arquivada: sem sincronização, não atualizam sozinhos' : 'atualizam sozinhos a cada 45 s com o app aberto'}{pinnedName ? ` · fixado em ${pinnedName}` : ''}.</span>
         )}
-        <button type="button" className={s.linkBtn} onClick={openFinance}>Finanças</button>
+        {can.finance && <button type="button" className={s.linkBtn} onClick={openFinance}>Finanças</button>}
         <button type="button" className={s.linkBtn} onClick={() => setSheet('settings')}>Ajustes deste aparelho</button>
       </footer>
 
@@ -522,6 +530,7 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
       {sheet === 'settings' && (
         <SettingsSheet
           push={push}
+          viewer={viewer}
           soundOn={soundOn}
           onSound={setSoundPref}
           archived={archived}
@@ -530,7 +539,7 @@ export default function MobileApp({ stores: firstStores, archived: firstArchived
           onClose={() => setSheet(null)}
         />
       )}
-      {sheet === 'alerts' && <AlertsSheet onClose={() => setSheet(null)} />}
+      {sheet === 'alerts' && <AlertsSheet viewer={viewer} onClose={() => setSheet(null)} />}
     </div>
   )
 }

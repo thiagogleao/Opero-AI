@@ -31,6 +31,8 @@
   background: var(--card-2); border: 1px solid var(--line-2); color: var(--pos);
 }
 .brandName { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+/* A partner link's account ("EPOCH"), beside the brand. */
+.brandAccount { font-size: 13px; color: var(--tx-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 120px; }
 .headRight { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .fresh { font-size: 12px; color: var(--tx-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 128px; }
 .iconBtn {

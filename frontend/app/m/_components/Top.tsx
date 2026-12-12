@@ -16,7 +16,7 @@ import s from '../m.module.css'
 
 // ─── Header ───────────────────────────────────────────────────────────────────
 
-export function Header({ data, now, soundOn, onSound, onRefresh, refreshing, refreshDisabled, onSettings, settingsAlert }: {
+export function Header({ data, now, soundOn, onSound, onRefresh, refreshing, refreshDisabled, onSettings, settingsAlert, account }: {
   data: MobileResponse | null
   now: number
   soundOn: boolean
@@ -26,6 +26,8 @@ export function Header({ data, now, soundOn, onSound, onRefresh, refreshing, ref
   refreshDisabled: boolean
   onSettings: () => void
   settingsAlert: boolean
+  /** A partner link's account name (_lib/phoneViewer headerAccount); null for the owner. */
+  account?: string | null
 }) {
   const f = data?.freshness
   const failing = !!f?.staleStores.some(x => x.failing)
@@ -42,6 +44,7 @@ export function Header({ data, now, soundOn, onSound, onRefresh, refreshing, ref
           <svg width="16" height="16" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.2" fill="none" stroke="currentColor" strokeOpacity=".35" strokeWidth="2.4" /><path d="M10 3.8a6.2 6.2 0 0 1 6.2 6.2" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg>
         </span>
         <span className={s.brandName}>Opero</span>
+        {account && <span className={s.brandAccount} title={account}>{account}</span>}
       </div>
       <div className={s.headRight}>
         {when && (
