@@ -266,6 +266,7 @@ function LineDetail({ line, act, busy }: { line: FinanceLine; act: Act; busy: bo
           {num(d.newOrders) !== null && ` · pedidos novos ${money(num(d.newOrders) ?? 0)}`}
           {` · total devido ${money(num(d.totalDue) ?? 0)}`}
           {(num(d.credit) ?? 0) > 0 && ` · crédito com o fornecedor ${money(num(d.credit) ?? 0)} (conta como dinheiro)`}
+          {(num(d.accruedSum) ?? 0) > 0 && ` · mais ${money(num(d.accruedSum) ?? 0)} de ${num(d.accruedOrders) ?? 0} pedido(s) depois da cobrança (custo calculado, até a próxima cobrança)`}
           {(num(d.paidPendingSum) ?? 0) > 0 && ` · menos ${money(num(d.paidPendingSum) ?? 0)} já pagos pelo banco, que a cobrança ainda não mostra`}
         </span>
         {invoiceId !== null && <Button onClick={remove} disabled={busy} tone="red" style={{ padding: '2px 8px', fontSize: 11 }}>Apagar esta cobrança</Button>}
@@ -276,6 +277,7 @@ function LineDetail({ line, act, busy }: { line: FinanceLine; act: Act; busy: bo
   if (line.kind === 'meta') {
     const accounts = (Array.isArray(d.accounts) ? d.accounts : []).filter(isRecord)
     const unread = (Array.isArray(d.unread) ? d.unread : []).filter(isRecord)
+    const unlanded = (Array.isArray(d.unlanded) ? d.unlanded : []).filter(isRecord)
     return (
       <div style={small}>
         <table style={{ borderCollapse: 'collapse' }}>
@@ -287,12 +289,21 @@ function LineDetail({ line, act, busy }: { line: FinanceLine; act: Act; busy: bo
                 <td style={miniNum}>{money(num(a.owedUsd) ?? 0)}</td>
               </tr>
             ))}
+            {unlanded.map((c, i) => (
+              <tr key={`u${str(c.id) || i}`}>
+                <td style={mini}>+ cobrado em {dayTime(str(c.at))}</td>
+                <td style={{ ...mini, color: '#555' }}>ainda não saiu do banco</td>
+                <td style={miniNum}>{money(num(c.amountUsd) ?? 0)}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
         {unread.map(u => (
           <div key={str(u.accountId)} style={{ color: '#eab308', fontSize: 11 }}>Sem leitura: {str(u.accountId)} — {str(u.reason)}</div>
         ))}
-        <div style={{ fontSize: 11, color: '#555', marginTop: 2 }}>Gasto que o Meta ainda vai cobrar no cartão.</div>
+        <div style={{ fontSize: 11, color: '#555', marginTop: 2 }}>
+          Gasto que o Meta ainda vai cobrar no cartão{unlanded.length > 0 ? ', mais o que ele já cobrou e o banco ainda não mostra (cobrança pendente ou depois do último envio do PC)' : ''}.
+        </div>
       </div>
     )
   }

@@ -127,7 +127,7 @@ function FinanceBody({ data, now, fin, onType, onSupplier }: {
           { label: 'Garantido', value: formatMoney(t.guaranteed), sub: certain.length ? `+ ${plural(certain.length, 'entrada certa', 'entradas certas')}` : 'sem entradas certas', info: 'O total mais as entradas marcadas como Certo.' },
           { label: 'Projeção', value: formatMoney(t.projection), sub: `+ ${plural(data.entries.length, 'entrada', 'entradas')}`, info: 'O total mais todas as entradas, certas ou não.' },
         ]} />
-        <p className={s.note}>{data.metaError ? 'Meta a cobrar: sem leitura agora.' : <>Já descontado: <b>{formatMoney(t.metaMine)}</b> que o Meta ainda vai cobrar (sua parte).</>}</p>
+        <p className={s.note}>{data.metaError ? 'Meta a cobrar: sem leitura agora.' : <>Já descontado: <b>{formatMoney(t.metaMine)}</b> do Meta que ainda não saiu do banco: o que ele vai cobrar e o que já cobrou e o banco ainda não mostra (sua parte).</>}</p>
         <FinanceSpark points={totalSeries} label="Total e projeção nos últimos 30 dias"
           second={{ points: projSeries, name: 'Projeção', mainName: 'Total' }}
           idle={totalChange ? <span>30 dias: <b>{formatSignedMoney(totalChange.change)}</b> desde {formatDate(totalChange.from.date, data.today)}</span> : <span>Histórico de 30 dias</span>} />

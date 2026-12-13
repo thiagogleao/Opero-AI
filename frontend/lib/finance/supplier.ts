@@ -44,6 +44,11 @@ export interface SupplierDue {
   tenantId: string; label: string; totalDue: number; at: string; source: string; invoiceId: number; newOrders: number | null; previousDue: number | null
   /** Credit left with the supplier (money of the store's), 0 when there is none. */
   credit: number
+  /** When the latest statement that billed orders came (new orders > 0; the
+   *  latest statement when none says so): a later deduction, payment note or
+   *  bare balance bills no orders, so the orders placed after this are the ones
+   *  no statement has billed yet. */
+  ordersAt: string
 }
 
 /**
@@ -774,10 +779,15 @@ export async function latestDueByTenant(): Promise<Map<string, SupplierDue>> {
     `SELECT DISTINCT ON (tenant_id) id, tenant_id, label, invoice_at, new_orders::text, previous_due::text, total_due::text, source
        FROM finance_supplier_invoices WHERE tenant_id IS NOT NULL
       ORDER BY tenant_id, invoice_at DESC, id DESC`)
+  const billed = new Map((await query<{ tenant_id: string; invoice_at: Date }>(
+    `SELECT DISTINCT ON (tenant_id) tenant_id, invoice_at
+       FROM finance_supplier_invoices WHERE tenant_id IS NOT NULL AND new_orders > 0
+      ORDER BY tenant_id, invoice_at DESC, id DESC`)).map(r => [r.tenant_id, r.invoice_at.toISOString()]))
   const out = new Map<string, SupplierDue>()
   for (const r of rows) {
     out.set(r.tenant_id!, {
       tenantId: r.tenant_id!, label: r.label, totalDue: Number(r.total_due), at: r.invoice_at.toISOString(), source: r.source,
+      ordersAt: billed.get(r.tenant_id!) ?? r.invoice_at.toISOString(),
       invoiceId: r.id, newOrders: numOrNull(r.new_orders), previousDue: numOrNull(r.previous_due),
       credit: supplierCredit({ totalDue: Number(r.total_due), newOrders: numOrNull(r.new_orders), previousDue: numOrNull(r.previous_due) }),
     })

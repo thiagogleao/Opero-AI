@@ -112,6 +112,12 @@ export function detailSummary(line: Pick<FinanceLine, 'kind' | 'detail'>): strin
       if (credit !== null && credit > 0) bits.push(`crédito com o fornecedor ${formatMoney(credit)} (conta como dinheiro)`)
       const paid = num(d.paidPendingSum)
       if (paid !== null && paid > 0) bits.push(`menos ${formatMoney(paid)} já pagos pelo banco, que a cobrança ainda não mostra`)
+      // the cost of the orders placed after the statement, until the next one bills them
+      const accrued = num(d.accruedSum)
+      if (accrued !== null && accrued > 0) {
+        const n = num(d.accruedOrders) ?? 0
+        bits.push(`mais ${formatMoney(accrued)} de ${plural(n, 'pedido', 'pedidos')} depois da cobrança (custo calculado)`)
+      }
       return bits.length ? bits.join(' · ') : null
     }
     case 'meta': {
@@ -120,6 +126,9 @@ export function detailSummary(line: Pick<FinanceLine, 'kind' | 'detail'>): strin
       if (!accounts.length && !unread.length) return null
       const bits = [`${plural(accounts.length, 'conta', 'contas')} lida${accounts.length === 1 ? '' : 's'}`]
       if (unread.length) bits.push(`${unread.length} sem leitura`)
+      // charged to the card already, not yet out of the bank balance
+      const unlanded = num(d.unlandedSum)
+      if (unlanded !== null && unlanded > 0) bits.push(`mais ${formatMoney(unlanded)} já cobrados que o banco ainda não mostra`)
       return bits.join(' · ')
     }
     case 'in_transit': {

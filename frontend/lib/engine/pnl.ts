@@ -582,6 +582,43 @@ export async function computePnL(
   return out
 }
 
+/**
+ * What the supplier will bill for a store's orders placed after `sinceIso`
+ * (kept orders only, as the P&L keeps them): product cost (cogs + packaging +
+ * the supplier's order fee − unit savings) plus shipping, priced exactly as the
+ * P&L prices each order. The Finanças counts a supplier statement only when it
+ * arrives, the morning after; this lets the day's orders carry their cost as
+ * they come in. null when the store has no cost settings.
+ */
+export async function supplierCostSince(storeId: string, sinceIso: string, untilIso?: string): Promise<{ orders: number; amount: number } | null> {
+  const [store] = await loadStores([storeId])
+  if (!store || !isConfigured(store.settings)) return null
+  const cfg = store.settings
+  const lookups = buildCogsLookups(cfg)
+  const rows = await query<OrderRow>(
+    `SELECT o.tenant_id, o.order_id, o.total_price::float8 AS total, o.country_code,
+            (o.created_at AT TIME ZONE COALESCE(t.timezone, 'UTC'))::date::text AS d, 0 AS h, 0 AS mins,
+            COALESCE(
+              (SELECT json_agg(json_build_object('p', oi.product_id, 't', oi.product_title,
+                                                 'u', oi.quantity, 'v', oi.price) ORDER BY oi.id)
+                 FROM shopify_order_items oi
+                WHERE oi.order_id = o.order_id
+                  AND (oi.tenant_id IS NULL OR oi.tenant_id = o.tenant_id)),
+              '[]'::json) AS items
+       FROM shopify_orders o
+       JOIN tenants t ON t.id = o.tenant_id
+      WHERE o.tenant_id = $1 AND o.created_at > $2::timestamptz
+        AND ($3::timestamptz IS NULL OR o.created_at <= $3::timestamptz) AND ${KEPT_ORDER_SQL}`,
+    [storeId, sinceIso, untilIso ?? null],
+  )
+  let amount = 0
+  for (const o of rows) {
+    const l = priceOrder(o, cfg, lookups, 0).lines
+    amount += l.cogs + l.packaging + l.supplierFees - l.unitSavings + l.shipping
+  }
+  return { orders: rows.length, amount: Math.round(amount * 100) / 100 }
+}
+
 /** One store, one window. */
 export async function computeStorePnL(storeId: string, range: DateRange, opts: PnLOptions = {}, now?: Date): Promise<StorePnL | null> {
   const m = await computePnL([storeId], range, opts, now)

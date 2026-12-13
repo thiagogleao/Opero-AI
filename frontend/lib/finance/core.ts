@@ -6,6 +6,9 @@ import { inTransit, type InTransit } from './transactions'
 import { PAYOUTS_KEPT } from './readers/shopifyPayments'
 import { paidNotLanded, type Deposit } from './landing'
 import { pendingSupplierPayments, PAYMENT_DAYS, type BankSupplierPayment } from './supplierPaid'
+import { landingSince, metaNotLanded, type AdDebit, type MetaBilled } from './metaLanding'
+import { leftSourceBalance } from './categories'
+import { supplierCostSince } from '../engine/pnl'
 
 /**
  * The owner's Finanças: how much money is in his name right now.
@@ -22,8 +25,10 @@ import { pendingSupplierPayments, PAYMENT_DAYS, type BankSupplierPayment } from 
  *                     since − what was paid to the supplier since − what Meta
  *                     billed the store's ad accounts since (the card is the
  *                     Balance's; the meta line drops by the same amount)
- *   supplier          the store's debt with the supplier (latest statement), −
- *   meta              what Meta has yet to bill the store's ad accounts, −
+ *   supplier          the store's debt with the supplier (latest statement) plus
+ *                     the cost of the orders placed after it (engine/pnl), −
+ *   meta              what Meta has yet to bill the store's ad accounts, plus
+ *                     what it billed that the box's banks do not show yet, −
  *   in_transit        transfers between his own accounts still on the way
  *
  *   operation.gross = Σ sign × value      operation.mine = gross × share
@@ -381,6 +386,15 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
         AND occurred_at > now() - make_interval(days => $2)`,
     [bankKeys, PAYMENT_DAYS])).map(r => ({ id: r.id, accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), status: r.status, counterparty: r.counterparty ?? '' })) : []
 
+  // Meta charges seen in the PC-pushed banks, to tell which charges have left them (metaLanding.ts)
+  const adDebits: AdDebit[] = bankKeys.length && lines.some(l => l.kind === 'meta') ? (await query<{ account_key: string; occurred_at: Date; amt: string; source: string; status: string | null }>(
+    `SELECT account_key, occurred_at, (-COALESCE(amount_usd, amount))::text AS amt, source, status
+       FROM finance_transactions
+      WHERE account_key = ANY($1) AND COALESCE(amount_usd, amount) < 0 AND upper(currency) = 'USD'
+        AND occurred_at > now() - interval '30 days'
+        AND (COALESCE(counterparty, '') || ' ' || COALESCE(description, '')) ~* '(facebk|facebook|\\mmeta (ads|platforms)\\M|\\mfb ads\\M)'`,
+    [bankKeys])).map(r => ({ accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), counted: leftSourceBalance(r.source, r.status) })) : []
+
   let metaChargesError: string | null = null
   const raw: RawOperation[] = []
   for (const op of ops) {
@@ -407,7 +421,27 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
       } else if (l.kind === 'supplier') {
         const due = l.tenant_id ? supplier.get(l.tenant_id) : undefined
         // a credit left with the supplier is a negative debt: it adds to the box
-        out.push({ ...base, value: due ? (due.credit > 0 ? -due.credit : due.totalDue) : null, at: due?.at ?? null, source: due?.source ?? null, error: null, detail: due ?? null })
+        const stated = due ? (due.credit > 0 ? -due.credit : due.totalDue) : null
+        // the orders placed after the statement, at what the supplier will bill for them, so the
+        // day's cost goes in as the orders come in instead of all at once with the next statement
+        let accrued: { orders: number; amount: number } | null = null
+        let accrualError: string | null = null
+        let accrualFailed = false
+        if (due) {
+          try {
+            accrued = await supplierCostSince(due.tenantId, due.ordersAt)
+            if (!accrued) accrualError = 'loja sem custos configurados: pedidos depois da cobrança não somados'
+          } catch (err) {
+            console.error('[finance] custo dos pedidos depois da cobrança não calculado:', err instanceof Error ? err.message : err)
+            accrualError = 'custo dos pedidos depois da cobrança não calculado agora'
+            accrualFailed = true
+          }
+        }
+        out.push({
+          ...base, value: stated === null ? null : round2(stated + (accrued?.amount ?? 0)),
+          at: due?.at ?? null, source: due?.source ?? null, error: accrualError,
+          detail: due ? { ...due, stated, accruedSince: due.ordersAt, accrualFailed, accruedOrders: accrued?.orders ?? 0, accruedSum: accrued?.amount ?? 0 } : null,
+        })
       } else if (l.kind === 'balance_estimate') {
         const anchor = readings.get(l.id)?.good
         const payments = l.tenant_id ? paymentsByTenant.get(l.tenant_id) : undefined
@@ -462,6 +496,8 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
     }
     landPaidPayouts(lines.filter(x => x.operation_id === op.id), out, readings, deposits, windowed)
     await lowerSupplierDebt(lines.filter(x => x.operation_id === op.id), out, readings, debits, supplier)
+    const unlandedError = await keepUnlandedMeta(lines.filter(x => x.operation_id === op.id), out, readings, adDebits, meta, opts.freshMeta)
+    if (unlandedError) metaChargesError = metaChargesError ? `${metaChargesError} · ${unlandedError}` : unlandedError
     raw.push({ ...op, lines: out })
   }
 
@@ -550,6 +586,51 @@ async function lowerSupplierDebt(
     l.value = round2(l.value! - t)
     l.detail = { ...(l.detail as object ?? {}), paidPendingSum: round2(t), paidPending: payments, paidPendingBox: sum }
   }
+}
+
+/**
+ * Keeps on a box's meta lines what Meta already billed but its banks do not
+ * show yet (metaLanding.ts), so a charge moves money from the meta line to the
+ * bank instead of making the total jump up until the card settles or the PC
+ * pushes again. Only boxes whose stores' ads are paid from their PC-pushed
+ * banks (Relay, Revolut) have both kinds of line; MOKOO's Balance card is
+ * handled by its estimate. Returns why charges could not be read, if so.
+ */
+async function keepUnlandedMeta(
+  boxLines: LineRow[], out: RawLine[],
+  readings: Map<number, { good: Reading | null; last: Reading | null }>, debits: AdDebit[],
+  meta: MetaOwed | null, fresh?: boolean,
+): Promise<string | null> {
+  const banks = boxLines.filter(l => l.kind === 'pushed').flatMap(l => {
+    const g = readings.get(l.id)?.good
+    return g && g.amount !== null ? [{ key: l.key, at: g.at }] : []
+  })
+  const metaLines = out.filter(l => l.kind === 'meta' && l.tenantId && l.value !== null)
+  if (!meta || !banks.length || !metaLines.length) return null
+  const since = landingSince(banks, new Date())
+  const unread: string[] = []
+  const charges: MetaBilled[] = (await Promise.all(metaLines.map(async l => {
+    // each charge only up to when its account's owed amount was read (see metaChargesSince)
+    const until: Record<string, string> = {}
+    for (const a of meta.accounts) if (a.tenantId === l.tenantId && a.readAt) until[a.accountId] = a.readAt
+    const billed = await metaChargesSince(l.tenantId!, since, { fresh, until }).catch(err => {
+      console.error('[finance] cobranças do Meta não lidas:', err instanceof Error ? err.message : err)
+      return null
+    })
+    if (!billed) { unread.push(l.name); return [] }
+    if (billed.unread.length) unread.push(`${l.name}: ${billed.unread.map(u => u.reason).join('; ')}`)
+    return billed.charges.map(c => ({ lineId: l.id, id: c.id, at: c.at, currency: c.currency, amountUsd: c.amountUsd }))
+  }))).flat()
+  const keys = new Set(banks.map(b => b.key))
+  const res = metaNotLanded({ charges, debits: debits.filter(d => keys.has(d.accountKey)), banks, since })
+  for (const l of metaLines) {
+    const list = res.get(l.id) ?? []
+    if (!list.length) continue
+    const sum = round2(list.reduce((s, c) => s + c.amountUsd, 0))
+    l.value = round2(l.value! + sum)
+    l.detail = { ...(l.detail as object ?? {}), unlanded: list, unlandedSum: sum }
+  }
+  return unread.length ? `cobranças do Meta sem leitura agora (${unread.join(' · ')}): o que o Meta cobrou e o banco ainda não mostra pode estar fora` : null
 }
 
 export async function loadEntries(): Promise<FinanceEntry[]> {
@@ -831,7 +912,8 @@ export async function applyFinanceAction(body: unknown, now: Date = new Date()):
 
 /**
  * Write the day's point. `incomplete`: Meta was not fully read (meta_owed is
- * then stored NULL), or the Meta charges taken off the Balance were not. With
+ * then stored NULL), or the Meta charges taken off the Balance were not, or a
+ * supplier line could not add the cost of the orders after its statement. With
  * `provisional`, an 'auto' write of an incomplete state is stored as 'live'
  * instead, so the close is retried.
  */
@@ -840,7 +922,10 @@ export async function writeSnapshot(
 ): Promise<{ totals: FinanceTotals; incomplete: boolean; source: 'live' | 'auto' }> {
   const state = await loadFinance({ freshMeta: opts.freshMeta })
   const metaIncomplete = !!state.metaError || state.metaUnread.length > 0
-  const incomplete = metaIncomplete || !!state.metaChargesError
+  // a supplier line that could not add the cost of the orders after its statement (a passing
+  // failure) is short by a day's cost: retry the close rather than seal it
+  const accrualFailed = state.operations.some(o => o.lines.some(l => l.kind === 'supplier' && (l.detail as { accrualFailed?: boolean } | null)?.accrualFailed))
+  const incomplete = metaIncomplete || !!state.metaChargesError || accrualFailed
   const written: 'live' | 'auto' = source === 'auto' && incomplete && opts.provisional ? 'live' : source
   const operations: SnapshotOperation[] = state.operations.map(o => ({ key: o.key, name: o.name, share: o.share, gross: o.gross, mine: o.mine }))
   const detail = {
