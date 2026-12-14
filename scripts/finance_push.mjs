@@ -296,6 +296,11 @@ export function relayToPush(json, relayKeys, now = new Date()) {
   const withTx = new Set((Array.isArray(json.transactions) ? json.transactions : []).map(t => t?.accountKey))
   for (const a of json.accounts) if (a && !a.error && a.transactionsRead === true) withTx.add(a.key)
   const readings = []
+  // A balance without its movements is held back: the server matches PAID payouts and Meta card
+  // charges against the movements pushed with each balance, and a balance newer than them (a
+  // deposit or a settled charge in it, with no row for it) makes it drop payouts or count charges
+  // twice. Without it the server keeps the last complete reading and bridges the time since.
+  const withheld = []
   for (const a of json.accounts) {
     if (!relayKeys.includes(a?.key)) throw new Error(`conta do Relay desconhecida: ${String(a?.key)}`)
     if (readings.some(r => r.key === a.key)) throw new Error(`conta do Relay repetida: ${a.key}`)
@@ -303,10 +308,11 @@ export function relayToPush(json, relayKeys, now = new Date()) {
     const current = Number(a.current), available = Number(a.available)
     const vals = [current, available].filter(Number.isFinite)
     if (!vals.length) throw new Error(`saldo inválido em ${a.key}`)
+    if (!txFrom || !withTx.has(a.key)) { withheld.push(a.key); continue }
     // owner's rule: Relay always counts by the larger of current and available
     readings.push({ key: a.key, amount: cents(Math.max(...vals)), readAt, detail: { current: Number.isFinite(current) ? cents(current) : null, available: Number.isFinite(available) ? cents(available) : null, ...(txFrom && withTx.has(a.key) ? { txFrom } : {}) } })
   }
-  const missing = relayKeys.filter(k => !readings.some(r => r.key === k))
+  const missing = relayKeys.filter(k => !readings.some(r => r.key === k) && !withheld.includes(k))
 
   const transactions = []
   for (const t of Array.isArray(json.transactions) ? json.transactions : []) {
@@ -332,7 +338,7 @@ export function relayToPush(json, relayKeys, now = new Date()) {
       raw: { type: t.type ?? null, direction: t.direction, cardId: validCardId(t.cardId) },
     })
   }
-  return { readings, transactions, missing }
+  return { readings, transactions, missing, withheld }
 }
 
 // ─── Server ───────────────────────────────────────────────────────────────────
@@ -427,6 +433,7 @@ async function main() {
     readings.push(...relay.readings)
     transactions.push(...cards.transactions)
     if (relay.missing.length) notes.push(`Relay sem: ${relay.missing.join(', ')}`)
+    if (relay.withheld.length) notes.push(`Relay: saldo NÃO enviado de ${relay.withheld.join(', ')} — faltaram os movimentos (transactionsFrom e a lista completa de cada conta); refaça os Passos 2 a 4`)
     if (cards.missing) notes.push(`Relay: ${cards.missing} movimento(s) de cartão sem cardId (ficam "a conferir")`)
   } else notes.push('sem arquivo do Relay')
 

@@ -21,9 +21,11 @@
  *  - a deposit only proves a landing if it happened before its account's
  *    balance reading (a deposit pushed after a failed or older balance read is
  *    not in that balance yet);
- *  - deposits land within a day, so a payout PAID 2+ days before the oldest
- *    bank reading that still has no deposit means the movements are
- *    incomplete: then nothing is added and the box says so.
+ *  - a deposit lands the next US banking day after the payout date (a payout
+ *    dated Friday, Saturday or Sunday lands on Monday; no ACH on weekends or
+ *    bank holidays), so a payout still without a deposit when the oldest bank
+ *    reading (in Brazil time) is past the banking day after that means the
+ *    movements are incomplete: then nothing is added and the box says so.
  */
 
 export const MAX_DAYS = 7
@@ -42,6 +44,24 @@ const addDays = (day: string, n: number): string => {
   d.setUTCDate(d.getUTCDate() + n)
   return d.toISOString().slice(0, 10)
 }
+
+/** US Federal Reserve holidays with no ACH settlement (observed dates). */
+const BANK_HOLIDAYS = new Set([
+  '2026-12-25', '2027-01-01', '2027-01-18', '2027-02-15', '2027-05-31', '2027-06-18', '2027-07-05',
+  '2027-09-06', '2027-10-11', '2027-11-11', '2027-11-25', '2027-12-24', '2027-12-31',
+])
+const bankingDay = (day: string) => {
+  const w = new Date(`${day}T00:00:00Z`).getUTCDay()
+  return w !== 0 && w !== 6 && !BANK_HOLIDAYS.has(day)
+}
+/** The n-th US banking day after `day`. Pure, for tests. */
+export function addBankingDays(day: string, n: number): string {
+  let d = day
+  for (let left = n; left > 0;) { d = addDays(d, 1); if (bankingDay(d)) left-- }
+  return d
+}
+/** The Brazil (UTC−3) date of an instant: a reading at 22:00 BRT is still that day. */
+const brDay = (iso: string) => new Date(Date.parse(iso) - 3 * 3600_000).toISOString().slice(0, 10)
 
 export function paidNotLanded(input: { banks: BankReading[]; stores: StorePayouts[]; deposits: Deposit[]; today: string }): LandingResult {
   const perLine = new Map<number, PaidPayout[]>()
@@ -78,12 +98,12 @@ export function paidNotLanded(input: { banks: BankReading[]; stores: StorePayout
   pass(diff => Math.abs(diff) <= 0.01)
   pass(diff => diff > 0 && diff <= FEE_TOLERANCE)
 
-  const oldestRead = input.banks.map(b => b.at.slice(0, 10)).sort()[0]
-  const surelyLanded = addDays(oldestRead, -2)
+  const oldestRead = input.banks.map(b => brDay(b.at)).sort()[0]
   const missing: typeof paid = []
   for (const [k, p] of paid.entries()) {
     if (landed.has(k) || p.date < from) continue
-    if (p.date <= surelyLanded) {
+    // due the next banking day after its date; a day later still missing means the movements are short
+    if (oldestRead > addBankingDays(p.date, 2)) {
       return { perLine: new Map(), note: `movimentos do banco incompletos (payout de ${p.date.slice(8, 10)}/${p.date.slice(5, 7)} sem depósito): payouts já pagos não somados` }
     }
     missing.push(p)

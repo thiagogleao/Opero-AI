@@ -47,35 +47,63 @@ export function landingSince(banks: { at: string }[], now: Date): string {
   return new Date(Number.isFinite(oldest) ? Math.max(limit, Math.min(floor, oldest)) : floor).toISOString()
 }
 
-const sameAmount = (c: MetaBilled, d: AdDebit) => c.currency.toUpperCase() === 'USD'
+const sameAmount = (c: { currency: string; amountUsd: number }, d: AdDebit) => c.currency.toUpperCase() === 'USD'
   ? Math.abs(Math.round(c.amountUsd * 100) - Math.round(d.amountUsd * 100)) === 0
   : Math.abs(c.amountUsd - d.amountUsd) <= c.amountUsd * FX_TOLERANCE
 
-/** Per meta line, the charges no bank debit accounts for yet. Pure, for tests. */
-export function metaNotLanded(input: {
-  charges: MetaBilled[]; debits: AdDebit[]; banks: { key: string; at: string }[]; since: string
-}): Map<number, UnlandedCharge[]> {
-  const readAt = new Map(input.banks.map(b => [b.key, Date.parse(b.at)]))
-  const sinceMs = Date.parse(input.since)
-  const used = new Set<number>()
-  const out = new Map<number, UnlandedCharge[]>()
-  const charges = input.charges.filter(c => c.amountUsd > 0 && Date.parse(c.at) > sinceMs)
-    .sort((a, b) => a.at.localeCompare(b.at))
-  for (const c of charges) {
+/**
+ * Pairs each charge (oldest first) with the counted debit that paid it, the
+ * closest in time. `used` carries the debits already paired elsewhere in the
+ * same load, so one debit never proves two charges; the pairs made here are
+ * added to it. Returns the ids of the charges a debit paid.
+ */
+function pairCharges(
+  charges: { id: string; at: string; currency: string; amountUsd: number }[],
+  debits: AdDebit[], banks: { key: string; at: string }[], used: Set<AdDebit>,
+): Set<string> {
+  const readAt = new Map(banks.map(b => [b.key, Date.parse(b.at)]))
+  const paid = new Set<string>()
+  for (const c of [...charges].sort((a, b) => a.at.localeCompare(b.at))) {
     const at = Date.parse(c.at)
-    let best = -1
+    let best: AdDebit | null = null
     let bestGap = Infinity
-    input.debits.forEach((d, i) => {
-      if (used.has(i) || !d.counted || !sameAmount(c, d)) return
+    for (const d of debits) {
+      if (used.has(d) || !d.counted || !sameAmount(c, d)) continue
       const t = Date.parse(d.occurredAt)
       const bankAt = readAt.get(d.accountKey)
-      if (bankAt === undefined || !Number.isFinite(bankAt) || t > bankAt) return
-      if (t < at - EARLY_MS || t > at + MAX_DAYS * DAY) return
+      if (bankAt === undefined || !Number.isFinite(bankAt) || t > bankAt) continue
+      if (t < at - EARLY_MS || t > at + MAX_DAYS * DAY) continue
       const gap = Math.abs(t - at)
-      if (gap < bestGap) { best = i; bestGap = gap }
-    })
-    if (best >= 0) { used.add(best); continue }
+      if (gap < bestGap) { best = d; bestGap = gap }
+    }
+    if (best) { used.add(best); paid.add(c.id) }
+  }
+  return paid
+}
+
+/** Per meta line, the charges no bank debit accounts for yet. Pure, for tests. */
+export function metaNotLanded(input: {
+  charges: MetaBilled[]; debits: AdDebit[]; banks: { key: string; at: string }[]; since: string; used?: Set<AdDebit>
+}): Map<number, UnlandedCharge[]> {
+  const sinceMs = Date.parse(input.since)
+  const charges = input.charges.filter(c => c.amountUsd > 0 && Date.parse(c.at) > sinceMs)
+  const paid = pairCharges(charges, input.debits, input.banks, input.used ?? new Set())
+  const out = new Map<number, UnlandedCharge[]>()
+  for (const c of [...charges].sort((a, b) => a.at.localeCompare(b.at))) {
+    if (paid.has(c.id)) continue
     out.set(c.lineId, [...(out.get(c.lineId) ?? []), { id: c.id, at: c.at, amountUsd: round2(c.amountUsd) }])
   }
   return out
+}
+
+/**
+ * Which of a store's Meta charges a bank we read already paid: the store's ad
+ * account was charged on a card of a PC-pushed bank instead of the card the
+ * caller assumes (MOKOO's Balance card), so that bank's balance already holds
+ * it. Same pairing as metaNotLanded. Pure, for tests.
+ */
+export function metaPaidByBanks(input: {
+  charges: { id: string; at: string; amountUsd: number }[]; debits: AdDebit[]; banks: { key: string; at: string }[]; used?: Set<AdDebit>
+}): Set<string> {
+  return pairCharges(input.charges.filter(c => c.amountUsd > 0).map(c => ({ ...c, currency: 'USD' })), input.debits, input.banks, input.used ?? new Set())
 }

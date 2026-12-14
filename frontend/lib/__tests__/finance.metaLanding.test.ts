@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { landingSince, metaNotLanded, MAX_DAYS, MAX_LOOKBACK_DAYS, type AdDebit, type MetaBilled } from '../finance/metaLanding'
+import { landingSince, metaNotLanded, metaPaidByBanks, MAX_DAYS, MAX_LOOKBACK_DAYS, type AdDebit, type MetaBilled } from '../finance/metaLanding'
 
 const bank = { key: 'bank.a', at: '2026-12-12T18:00:00.000Z' }
 const charge = (over: Partial<MetaBilled> = {}): MetaBilled =>
@@ -88,5 +88,22 @@ describe('landingSince', () => {
   })
   it('ignores a reading without a time', () => {
     expect(landingSince([{ at: '' }], now)).toBe('2026-12-08T18:00:00.000Z')
+  })
+})
+
+describe('metaPaidByBanks', () => {
+  const mokoo = { id: 'm1', at: '2026-12-12T15:00:00.000Z', amountUsd: 2003.3 }
+  it('a charge a read bank already paid is found, so the Balance does not take it again', () => {
+    expect([...metaPaidByBanks({ charges: [mokoo], debits: [debit({ amountUsd: 2003.3 })], banks: [bank] })]).toEqual(['m1'])
+  })
+  it('a charge no read bank shows stays with the Balance', () => {
+    expect(metaPaidByBanks({ charges: [mokoo], debits: [debit({ amountUsd: 2000 })], banks: [bank] }).size).toBe(0)
+  })
+  it('a debit another line already used does not prove it again', () => {
+    const d = debit({ amountUsd: 2003.3 })
+    const used = new Set<AdDebit>()
+    const relay = metaNotLanded({ charges: [charge({ amountUsd: 2003.3 })], debits: [d], banks: [bank], since, used })
+    expect(relay.size).toBe(0)
+    expect(metaPaidByBanks({ charges: [mokoo], debits: [d], banks: [bank], used }).size).toBe(0)
   })
 })

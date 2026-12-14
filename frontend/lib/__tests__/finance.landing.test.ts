@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { paidNotLanded, MAX_DAYS } from '../finance/landing'
+import { paidNotLanded, addBankingDays, MAX_DAYS } from '../finance/landing'
 
 const bank = (key: string, txFrom: string | null = '2026-12-01') => ({ key, at: '2026-12-11T12:00:00Z', txFrom })
 const dep = (accountKey: string, occurredAt: string, amountUsd: number, text = 'SHOPIFY SHOPIFY') => ({ accountKey, occurredAt, amountUsd, text })
@@ -83,6 +83,31 @@ describe('paidNotLanded', () => {
     })
     expect(r.perLine.size).toBe(0)
     expect(r.note).toMatch(/incompletos/)
+  })
+
+  it('over a weekend, Friday to Sunday payouts are not overdue: they land on Monday and all still count', () => {
+    const r = paidNotLanded({
+      banks: [{ key: 'epoch.revolut', at: '2026-12-13T22:37:00Z', txFrom: '2026-12-03' }],
+      stores: [{ lineId: 1, payouts: [pay('fri', '2026-12-11', 156.64), pay('sat', '2026-12-12', 261.91), pay('sun', '2026-12-13', 67.9)] }],
+      deposits: [], today: '2026-12-13',
+    })
+    expect(r.note).toBeNull()
+    expect(r.perLine.get(1)?.map(p => p.id)).toEqual(['fri', 'sat', 'sun'])
+  })
+
+  it('a Friday payout still without a deposit on Wednesday means incomplete movements', () => {
+    const r = paidNotLanded({
+      banks: [{ key: 'epoch.revolut', at: '2026-12-16T12:00:00Z', txFrom: '2026-12-03' }],
+      stores: [{ lineId: 1, payouts: [pay('fri', '2026-12-11', 156.64)] }],
+      deposits: [], today: '2026-12-16',
+    })
+    expect(r.perLine.size).toBe(0)
+    expect(r.note).toMatch(/incompletos/)
+  })
+
+  it('Christmas is not a banking day: a 24/12 payout is not overdue on 28/12', () => {
+    expect(addBankingDays('2026-12-24', 2)).toBe('2026-12-29')
+    expect(addBankingDays('2026-12-11', 1)).toBe('2026-12-14')
   })
 
   it('a Tokyo store payout dated tomorrow (São Paulo) and already PAID still counts', () => {

@@ -6,7 +6,7 @@ import { inTransit, type InTransit } from './transactions'
 import { PAYOUTS_KEPT } from './readers/shopifyPayments'
 import { paidNotLanded, type Deposit } from './landing'
 import { pendingSupplierPayments, PAYMENT_DAYS, type BankSupplierPayment } from './supplierPaid'
-import { landingSince, metaNotLanded, type AdDebit, type MetaBilled } from './metaLanding'
+import { landingSince, metaNotLanded, metaPaidByBanks, type AdDebit, type MetaBilled } from './metaLanding'
 import { leftSourceBalance } from './categories'
 import { supplierCostSince } from '../engine/pnl'
 
@@ -306,6 +306,21 @@ async function latestReadings(lineIds: number[]): Promise<Map<number, { good: Re
     if (r.which === 'good') e.good = reading; else e.last = reading
     out.set(r.line_id, e)
   }
+  // A bank pushed with its movements (txFrom) and then once without them: payouts and Meta card
+  // charges are matched against the movements pushed with each balance, and a newer balance with
+  // no movements may hold a deposit or a settled charge no row shows. Keep the last complete
+  // reading, if from the last day: the time since is bridged like any older reading.
+  const windowed = await query<{ line_id: number; amount: string | null; source: string; read_at: Date; detail: unknown }>(
+    `SELECT DISTINCT ON (line_id) line_id, amount::text, source, read_at, detail
+       FROM finance_readings WHERE line_id = ANY($1) AND error IS NULL AND detail ? 'txFrom'
+      ORDER BY line_id, read_at DESC, id DESC`, [lineIds])
+  for (const w of windowed) {
+    const e = out.get(w.line_id)
+    const good = e?.good
+    if (!e || !good || (good.detail as { txFrom?: unknown } | null)?.txFrom) continue
+    if (Date.parse(good.at) - w.read_at.getTime() > 24 * 3600_000) continue
+    e.good = { amount: w.amount === null ? null : Number(w.amount), source: w.source, at: w.read_at.toISOString(), detail: w.detail, error: null }
+  }
   return out
 }
 
@@ -394,6 +409,13 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
         AND occurred_at > now() - interval '30 days'
         AND (COALESCE(counterparty, '') || ' ' || COALESCE(description, '')) ~* '(facebk|facebook|\\mmeta (ads|platforms)\\M|\\mfb ads\\M)'`,
     [bankKeys])).map(r => ({ accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), counted: leftSourceBalance(r.source, r.status) })) : []
+  // each debit pays one charge across the whole load (the boxes' meta lines and MOKOO's Balance)
+  const usedAdDebits = new Set<AdDebit>()
+  // every PC-pushed bank with a good reading, for telling which bank paid a Meta charge
+  const pushedBanks = lines.filter(l => l.kind === 'pushed').flatMap(l => {
+    const g = readings.get(l.id)?.good
+    return g && g.amount !== null ? [{ key: l.key, at: g.at }] : []
+  })
 
   let metaChargesError: string | null = null
   const raw: RawOperation[] = []
@@ -462,10 +484,14 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
             return null
           })
           : { charges: [], pending: [], unread: [] }
+        // a charge a pushed bank already paid (the account billed a Relay or Revolut card, not
+        // the Balance card) is in that bank's balance: taking it off the Balance too counts it twice
+        const charges = (billed?.charges ?? []).map(c => ({ id: c.id, at: c.at, amountUsd: c.amountUsd }))
+        const paidByBank = metaPaidByBanks({ charges, debits: adDebits, banks: pushedBanks, used: usedAdDebits })
         const est = estimateBalance(
           { amount: anchor.amount, at: anchor.at, includedPayoutIds: ad.includedPayoutIds ?? [], cutoffDate: ad.cutoffDate ?? anchor.at.slice(0, 10) },
           payments?.payouts ?? [], paid,
-          { metaCharged: (billed?.charges ?? []).map(c => ({ id: c.id, at: c.at, amountUsd: c.amountUsd })) })
+          { metaCharged: charges.filter(c => !paidByBank.has(c.id)) })
         const notes: string[] = []
         if (typeof ad.warning === 'string' && ad.warning) notes.push(ad.warning)
         for (const p of est.straddling) notes.push(`pagamento de ${usd(p.amount)} ao fornecedor entre extratos pode já estar no Balance digitado`)
@@ -481,6 +507,7 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
           detail: {
             anchor: { amount: anchor.amount, at: anchor.at, paymentsReadAt: ad.paymentsReadAt ?? null },
             added: est.added, paid: est.paid, straddling: est.straddling, charged: est.charged,
+            chargedElsewhere: charges.filter(c => paidByBank.has(c.id)),
             ...(notes.length ? { note: notes.join(' · ') } : {}),
           },
         })
@@ -496,7 +523,7 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
     }
     landPaidPayouts(lines.filter(x => x.operation_id === op.id), out, readings, deposits, windowed)
     await lowerSupplierDebt(lines.filter(x => x.operation_id === op.id), out, readings, debits, supplier)
-    const unlandedError = await keepUnlandedMeta(lines.filter(x => x.operation_id === op.id), out, readings, adDebits, meta, opts.freshMeta)
+    const unlandedError = await keepUnlandedMeta(lines.filter(x => x.operation_id === op.id), out, readings, adDebits, usedAdDebits, meta, opts.freshMeta)
     if (unlandedError) metaChargesError = metaChargesError ? `${metaChargesError} · ${unlandedError}` : unlandedError
     raw.push({ ...op, lines: out })
   }
@@ -598,7 +625,7 @@ async function lowerSupplierDebt(
  */
 async function keepUnlandedMeta(
   boxLines: LineRow[], out: RawLine[],
-  readings: Map<number, { good: Reading | null; last: Reading | null }>, debits: AdDebit[],
+  readings: Map<number, { good: Reading | null; last: Reading | null }>, debits: AdDebit[], used: Set<AdDebit>,
   meta: MetaOwed | null, fresh?: boolean,
 ): Promise<string | null> {
   const banks = boxLines.filter(l => l.kind === 'pushed').flatMap(l => {
@@ -622,7 +649,7 @@ async function keepUnlandedMeta(
     return billed.charges.map(c => ({ lineId: l.id, id: c.id, at: c.at, currency: c.currency, amountUsd: c.amountUsd }))
   }))).flat()
   const keys = new Set(banks.map(b => b.key))
-  const res = metaNotLanded({ charges, debits: debits.filter(d => keys.has(d.accountKey)), banks, since })
+  const res = metaNotLanded({ charges, debits: debits.filter(d => keys.has(d.accountKey)), banks, since, used })
   for (const l of metaLines) {
     const list = res.get(l.id) ?? []
     if (!list.length) continue

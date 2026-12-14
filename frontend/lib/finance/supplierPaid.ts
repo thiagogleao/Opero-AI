@@ -45,8 +45,10 @@ export interface BoxStatements {
 export const SETTLED = /^(settled|completed|posted|booked)$/i
 /** A bank payment is pending for at most this long. */
 export const PAYMENT_DAYS = 10
-/** A store with no statement for this long is not waited for. */
-export const ACTIVE_DAYS = 3
+/** A store with no statement for this long is not waited for. As long as a
+ *  payment can count: a store the supplier bills every 2–3 days (Jason) is
+ *  still being billed, and its orders keep accruing in the meantime. */
+export const ACTIVE_DAYS = PAYMENT_DAYS
 
 const round2 = (n: number) => Math.round(n * 100) / 100 || 0
 
