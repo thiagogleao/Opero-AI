@@ -20,9 +20,11 @@
  *    up the oldest bank payments in that window up to that size. So one
  *    store's statement showing $500 does not cancel $1,000 paid for another.
  *
- * A payment counts only once it is in the balance being counted: settled (a
- * pending debit is not in Relay's current balance, which is the one sent) and
- * at or before its account's balance reading. Pure, for tests.
+ * A payment counts only once it is in the balance being counted (`counted`:
+ * Relay once settled, since a pending debit is not in its current balance;
+ * Revolut also while pending, since its balance already lacks it: a ,000
+ * payment pending at Revolut on 16/12/2026 was out of the balance and still in
+ * the debt) and at or before its account's balance reading. Pure, for tests.
  */
 
 export interface BankSupplierPayment {
@@ -33,6 +35,8 @@ export interface BankSupplierPayment {
   amountUsd: number
   status: string | null
   counterparty: string
+  /** Already out of the balance being counted (leftSourceBalance). Missing: settled only. */
+  counted?: boolean
 }
 
 export interface BoxStatements {
@@ -69,7 +73,7 @@ export function pendingSupplierPayments(input: {
     .map(p => ({ p, t: Date.parse(p.occurredAt), left: p.amountUsd }))
     .filter(({ p, t }) => {
       if (!Number.isFinite(t) || t < now - PAYMENT_DAYS * 86_400_000 || !(p.amountUsd > 0)) return false
-      if (!p.status || !SETTLED.test(p.status)) return false
+      if (!(p.counted ?? (!!p.status && SETTLED.test(p.status)))) return false
       const read = input.readAt.get(p.accountKey)
       if (!read || t > Date.parse(read)) return false
       // every store still getting statements has had one since

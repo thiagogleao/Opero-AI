@@ -4,7 +4,7 @@ vi.mock('../db', () => ({ query: vi.fn(), pool: {} }))
 vi.mock('../finance/core', () => ({ FinanceInputError: class FinanceInputError extends Error {} }))
 
 import { query } from '../db'
-import { supplierCredit,
+import { supplierCredit, lastBillingAt,
   checkInvoices, inferPayments, parseMoney, parseSupplierMessages, saveSupplierInvoices, sameStatement, splitMessages,
   type ParsedInvoice, type SupplierTenant,
 } from '../finance/supplier'
@@ -502,5 +502,42 @@ describe('checkInvoices', () => {
     expect(() => checkInvoices([{ ...base, totalDue: Infinity }], NOW, fail)).toThrow(/total devido inválido/)
     expect(() => checkInvoices([{ ...base, source: 'robot' }], NOW, fail)).toThrow(/origem inválida/)
     expect(() => checkInvoices([{ ...base, tenantId: 42 }], NOW, fail)).toThrow(/loja inválida/)
+  })
+})
+
+describe('lastBillingAt', () => {
+  const pt = (at: string, totalDue: number, newOrders: number | null, previousDue: number | null) => ({ at, totalDue, newOrders, previousDue })
+
+  it('is the latest statement that billed new orders', () => {
+    expect(lastBillingAt([pt('2026-12-12T03:00:00Z', 300, 100, 200), pt('2026-12-13T03:00:00Z', 420, 120, 300)])).toBe('2026-12-13T03:00:00Z')
+  })
+
+  it('a later payment note or refund does not move it', () => {
+    expect(lastBillingAt([pt('2026-12-13T03:00:00Z', 900, 300, 600), pt('2026-12-13T09:00:00Z', 600, 0, 600), pt('2026-12-13T10:00:00Z', 586, -14, 600)]))
+      .toBe('2026-12-13T03:00:00Z')
+  })
+
+  it('a refund note starting above the last known balance means a statement in between billed orders', () => {
+    // 211.10 on day 1; three days later only the refund notes, starting from 505.80
+    expect(lastBillingAt([pt('2026-12-13T03:48:00Z', 211.1, 211.1, null), pt('2026-12-16T06:33:00Z', 491.8, -14, 505.8), pt('2026-12-16T06:35:00Z', 477.8, -14, 491.8)]))
+      .toBe('2026-12-16T06:33:00Z')
+  })
+
+  it('a start lower than the last balance is a payment, not billing', () => {
+    expect(lastBillingAt([pt('2026-12-13T03:00:00Z', 900, 300, 600), pt('2026-12-14T09:00:00Z', 400, -10, 410)])).toBe('2026-12-13T03:00:00Z')
+  })
+
+  it('a start above a credit counts the credit as negative', () => {
+    // credit of 100 left (0 due, previous + new = -100); next starts from 0: orders worth 100 were billed
+    expect(lastBillingAt([pt('2026-12-11T03:00:00Z', 0, 50, -150), pt('2026-12-12T03:00:00Z', 0, -5, 5)])).toBe('2026-12-12T03:00:00Z')
+  })
+
+  it('a bare balance above the last ending also marks billing; one below does not', () => {
+    expect(lastBillingAt([pt('2026-12-13T03:48:00Z', 211.1, 211.1, null), pt('2026-12-16T06:00:00Z', 505.8, null, null)])).toBe('2026-12-16T06:00:00Z')
+    expect(lastBillingAt([pt('2026-12-13T03:48:00Z', 211.1, 211.1, null), pt('2026-12-16T06:00:00Z', 100, null, null)])).toBe('2026-12-13T03:48:00Z')
+  })
+
+  it('null when nothing billed orders', () => {
+    expect(lastBillingAt([pt('2026-12-11T03:00:00Z', 500, null, null)])).toBeNull()
   })
 })

@@ -394,12 +394,12 @@ async function loadRawOperations(opts: { freshMeta?: boolean } = {}): Promise<{ 
   // Supplier payments out of the PC-pushed banks (as the categorizer classes them, which the owner can
   // correct on Gastos), for the ones no statement shows yet (supplierPaid.ts). USD only: that is what
   // the bank readings count (Revolut's other-currency pockets are left out of them).
-  const debits: BankSupplierPayment[] = bankKeys.length && lines.some(l => l.kind === 'supplier') ? (await query<{ id: string; account_key: string; occurred_at: Date; amt: string; status: string | null; counterparty: string | null }>(
-    `SELECT id::text, account_key, occurred_at, (-amount)::text AS amt, status, counterparty
+  const debits: BankSupplierPayment[] = bankKeys.length && lines.some(l => l.kind === 'supplier') ? (await query<{ id: string; account_key: string; occurred_at: Date; amt: string; status: string | null; counterparty: string | null; source: string }>(
+    `SELECT id::text, account_key, occurred_at, (-amount)::text AS amt, status, counterparty, source
        FROM finance_transactions
       WHERE account_key = ANY($1) AND kind = 'supplier' AND upper(currency) = 'USD' AND amount < 0
         AND occurred_at > now() - make_interval(days => $2)`,
-    [bankKeys, PAYMENT_DAYS])).map(r => ({ id: r.id, accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), status: r.status, counterparty: r.counterparty ?? '' })) : []
+    [bankKeys, PAYMENT_DAYS])).map(r => ({ id: r.id, accountKey: r.account_key, occurredAt: r.occurred_at.toISOString(), amountUsd: Number(r.amt), status: r.status, counterparty: r.counterparty ?? '', counted: leftSourceBalance(r.source, r.status) })) : []
 
   // Meta charges seen in the PC-pushed banks, to tell which charges have left them (metaLanding.ts)
   const adDebits: AdDebit[] = bankKeys.length && lines.some(l => l.kind === 'meta') ? (await query<{ account_key: string; occurred_at: Date; amt: string; source: string; status: string | null }>(

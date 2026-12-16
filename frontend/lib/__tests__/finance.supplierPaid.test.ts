@@ -67,4 +67,18 @@ describe('pendingSupplierPayments', () => {
   it('a box with no statement has no debt to lower', () => {
     expect(run([pay()], { latestAt: [], inferred: [] })).toEqual([])
   })
+
+  it('a pending payment counts when its bank already took it out of the balance (Revolut)', () => {
+    expect(run([pay({ status: 'pending', counted: true })])).toEqual(['1:900'])
+  })
+
+  it('a pending payment the balance still holds (Relay) does not', () => {
+    expect(run([pay({ status: 'pending', counted: false })])).toEqual([])
+    expect(run([pay({ status: 'pending' })])).toEqual([])
+  })
+
+  it('a pending payment the next statement already shows is not taken twice', () => {
+    const p = pay({ status: 'pending', counted: true, occurredAt: '2026-12-11T14:00:00Z', amountUsd: 3000 })
+    expect(run([p], { ...morning, inferred: [shown('2026-12-11T10:38:00Z', '2026-12-11T16:00:00Z', 3000)] })).toEqual([])
+  })
 })

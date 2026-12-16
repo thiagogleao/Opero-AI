@@ -187,7 +187,11 @@ async function readRevolut(bancos, now) {
   const transactions = []
   for (const t of txs) {
     // One malformed movement must not throw away the balance and every other movement.
-    const whenMs = Date.parse(t.completed_at || t.created_at)
+    // Money out leaves the balance when the movement is created (a pending debit is already out of
+    // it), money in when it completes. Dating a debit by its completion moved a pending $3,000
+    // payment to the supplier hours past the statement that showed it (16/12/2026).
+    const createdMs = Date.parse(t.created_at), completedMs = Date.parse(t.completed_at)
+    const whenMs = Number.isNaN(completedMs) ? createdMs : completedMs
     if (Number.isNaN(whenMs)) continue
     for (const leg of t.legs ?? []) {
       const extId = `${t.id}:${leg.leg_id ?? leg.account_id ?? '0'}`
@@ -196,11 +200,14 @@ async function readRevolut(bancos, now) {
       // leg.amount is signed; a fee is charged on top of it and leaves the balance too
       const amount = cents(Number(leg.amount || 0) - Math.abs(Number(leg.fee || 0)))
       if (!amount) continue
+      // a scheduled transfer leaves when it runs, not when it was set up
+      const leftMs = Math.max(createdMs, Date.parse(t.scheduled_for) || 0)
+      const at = amount < 0 && !Number.isNaN(createdMs) ? leftMs : whenMs
       transactions.push({
         source: 'revolut',
         extId,
         accountKey: 'epoch.revolut',
-        occurredAt: new Date(whenMs).toISOString(),
+        occurredAt: new Date(at).toISOString(),
         amount,
         currency: leg.currency || accountCurrency.get(leg.account_id) || 'USD',
         counterparty: revolutCounterparty(t, leg),

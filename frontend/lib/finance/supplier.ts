@@ -774,15 +774,52 @@ interface InvoiceDbRow {
 
 const numOrNull = (v: string | null) => (v === null ? null : Number(v))
 
+/**
+ * When the latest statement that billed orders came, in time order. A statement
+ * bills orders when it says so (new orders > 0) or when the balance it starts
+ * from is above the one the statement before it ended at: the supplier billed
+ * orders in a statement that never reached Opero (on 16/12/2026 only the
+ * refund notes of Dumpling 8j were pasted, starting from $505.80 against $211.10
+ * three days earlier; counting from the old statement added those days' orders
+ * twice). A bare balance above the last ending counts the same way.
+ *
+ * Not seen: billing hidden by a payment in the same gap (the start comes out at
+ * or below the last ending), and a non-order charge read as billing. Pasting
+ * every statement avoids both. Null when no statement bills orders. Pure, for tests.
+ */
+export function lastBillingAt(points: StatementPoint[]): string | null {
+  let at: string | null = null
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i]
+    if (p.newOrders !== null && p.newOrders > 0) { at = p.at; continue }
+    if (i === 0) continue
+    const earlier = points[i - 1]
+    const credit = supplierCredit(earlier)
+    const ended = credit > 0 ? -credit : earlier.totalDue
+    // a bare balance (no previous, no new orders) above the last ending also holds billed orders
+    const start = p.previousDue ?? (p.newOrders === null ? p.totalDue : null)
+    if (start !== null && start > ended + 0.5) at = p.at
+  }
+  return at
+}
+
 export async function latestDueByTenant(): Promise<Map<string, SupplierDue>> {
   const rows = await query<InvoiceDbRow>(
     `SELECT DISTINCT ON (tenant_id) id, tenant_id, label, invoice_at, new_orders::text, previous_due::text, total_due::text, source
        FROM finance_supplier_invoices WHERE tenant_id IS NOT NULL
       ORDER BY tenant_id, invoice_at DESC, id DESC`)
-  const billed = new Map((await query<{ tenant_id: string; invoice_at: Date }>(
-    `SELECT DISTINCT ON (tenant_id) tenant_id, invoice_at
-       FROM finance_supplier_invoices WHERE tenant_id IS NOT NULL AND new_orders > 0
-      ORDER BY tenant_id, invoice_at DESC, id DESC`)).map(r => [r.tenant_id, r.invoice_at.toISOString()]))
+  const history = await query<InvoiceDbRow>(
+    `SELECT id, tenant_id, label, invoice_at, new_orders::text, previous_due::text, total_due::text, source
+       FROM finance_supplier_invoices WHERE tenant_id IS NOT NULL
+      ORDER BY tenant_id, invoice_at, id`)
+  const points = new Map<string, StatementPoint[]>()
+  for (const r of history) {
+    const list = points.get(r.tenant_id!) ?? []
+    list.push({ at: r.invoice_at.toISOString(), totalDue: Number(r.total_due), newOrders: numOrNull(r.new_orders), previousDue: numOrNull(r.previous_due) })
+    points.set(r.tenant_id!, list)
+  }
+  const billed = new Map<string, string>()
+  for (const [t, list] of points) { const at = lastBillingAt(list); if (at) billed.set(t, at) }
   const out = new Map<string, SupplierDue>()
   for (const r of rows) {
     out.set(r.tenant_id!, {
