@@ -14,7 +14,7 @@ export interface AdAccountTarget {
   primary: boolean
   /** Linked and switched on (extra accounts can be paused). */
   enabled: boolean
-  /** Meta's account_status as last seen (1 = active), null when never read. */
+  /** Meta's account_status as last seen (1 = active, 9 = grace period), null when never read. */
   status: number | null
   /** First day this account's data belongs to the store (YYYY-MM-DD). */
   collectFrom: string | null
@@ -33,8 +33,11 @@ export const normalizeAccount = (raw: string) => {
   return n ? `act_${n}` : raw
 }
 
-/** Collected = switched on and not known dead (account_status 1 or unread). */
-export const collectable = (a: AdAccountTarget) => a.enabled && (a.status === null || a.status === 1)
+/** account_status values whose ads still deliver: 1 active, 9 grace period (a failed charge; Meta keeps spending). Same list as LIVE_STATUSES in app/collectors/facebook.py. */
+export const LIVE_STATUSES: ReadonlySet<number> = new Set([1, 9])
+
+/** Collected = switched on and not known dead (a live account_status, or unread). */
+export const collectable = (a: AdAccountTarget) => a.enabled && (a.status === null || LIVE_STATUSES.has(a.status))
 
 /**
  * Active (not archived) stores with what can be collected for each. Pass ids

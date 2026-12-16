@@ -14,8 +14,8 @@ Two phases, recorded as separate sync_runs sources so one cannot hide the other:
                         which.
 
 Guarantees:
-  - an account whose account_status is not 1 (disabled, closed, unsettled) is
-    not collected at all — its history stays, nothing new is asked;
+  - an account whose ads cannot deliver (account_status not 1 or 9: disabled,
+    closed, unsettled) is not collected at all — its history stays, nothing new is asked;
   - nothing before the account link's `collect_from` is collected for this
     store (an ad account that changed stores keeps its history where it was);
   - every row is written under this store's tenant_id and never moves another
@@ -62,6 +62,10 @@ RETRY_CODES = THROTTLE_CODES | TRANSIENT_CODES
 THROTTLE_BUDGET = 240
 # A known-dead account is re-checked once a day, in case it was reactivated.
 DEAD_RECHECK = timedelta(hours=24)
+# account_status values whose ads still deliver: 1 ACTIVE and 9 IN_GRACE_PERIOD
+# (a failed charge; Meta keeps spending until the grace ends). Secret Moan's
+# account sat in 9 on 16/12/2026 and its spend froze in Opero for the day.
+LIVE_STATUSES = frozenset({1, 9})
 
 # Conflict keys for fb_ads, tenant-safe first (see upsert.py).
 AD_KEYS = [["tenant_id", "ad_id"], ["ad_id"]]
@@ -165,7 +169,7 @@ class FacebookCollector(BaseCollector):
             {"a": self.account_id},
         ).fetchone()
         known_status = row[0] if row else None
-        if row and known_status is not None and known_status != 1 and row[1] is not None:
+        if row and known_status is not None and known_status not in LIVE_STATUSES and row[1] is not None:
             checked = row[1] if row[1].tzinfo else row[1].replace(tzinfo=timezone.utc)
             if datetime.now(timezone.utc) - checked < DEAD_RECHECK:
                 return "inactive", known_status, row[2]
@@ -173,7 +177,7 @@ class FacebookCollector(BaseCollector):
             info = self._throttled(lambda: self.account.api_get(
                 fields=["name", "currency", "account_status", "timezone_name"]))
         except FacebookRequestError:
-            if known_status is not None and known_status != 1:
+            if known_status is not None and known_status not in LIVE_STATUSES:
                 # Still unreadable and known dead: note the check so the next
                 # one waits a day (Dumpling's old main account refuses every
                 # call, and was asked again on every pass).
@@ -191,7 +195,7 @@ class FacebookCollector(BaseCollector):
             "currency": info.get("currency"), "account_status": status,
             "synced_at": datetime.now(timezone.utc),
         }], [["account_id"]])
-        return ("active" if status == 1 else "inactive"), status, info.get("currency")
+        return ("active" if status in LIVE_STATUSES else "inactive"), status, info.get("currency")
 
     def use_currency(self, currency: Optional[str], first: date, last: date) -> None:
         """Convert an account that does not bill in dollars."""
